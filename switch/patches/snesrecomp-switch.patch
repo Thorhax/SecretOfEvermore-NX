@@ -1936,16 +1936,65 @@ index 039668c..c2fe334 100644
    uint32_t ramSize;
    const uint64_t* masterClock;
 diff --git a/runner/src/snes/interp_bridge.c b/runner/src/snes/interp_bridge.c
-index c1e48eb..15c0735 100644
+index c1e48eb..18a54ed 100644
 --- a/runner/src/snes/interp_bridge.c
 +++ b/runner/src/snes/interp_bridge.c
-@@ -227,11 +227,27 @@ static int bridge_read_is_stable(uint32_t adr) {
+@@ -61,7 +61,7 @@ static uint64_t bridge_bounce_flush_thresh(void) {
+     static int64_t s_t = -1;
+     if (s_t < 0) {
+         const char *e = getenv("SNESRECOMP_LLE_APU_FLUSH_THRESH");
+-        s_t = (e && e[0]) ? (int64_t)strtoll(e, NULL, 0) : 1024;
++        s_t = (e && e[0]) ? (int64_t)strtoll(e, NULL, 0) : 2048;
+         if (s_t < 0) s_t = 0;
+     }
+     return (uint64_t)s_t;
+@@ -170,17 +170,24 @@ void interp_bridge_reset_dynamic_cache(void) {
+  * fetches, data, stack and vectors), so charging those addresses directly and
+  * the remaining internal cycles at 6 master clocks is both more faithful and
+  * less tier-divergent than the old blanket `cpu_cycles * 8` estimate. */
+-static unsigned bridge_region_speed(uint32_t adr) {
+-    /* Single C implementation shared with the AOT paced accessors
+-     * (cpu_state.c cpu_region_speed) so both tiers price transfers
+-     * identically. */
+-    return (unsigned)cpu_region_speed(adr);
+-}
+-
+-static void bridge_timing_bus(uint32_t adr) {
++static inline unsigned bridge_region_speed(uint32_t adr) {
++    extern uint8 g_memsel;
++    uint8_t bank = (uint8_t)(adr >> 16);
++    uint16_t a = (uint16_t)adr;
++    if (bank >= 0x40u && bank <= 0x7fu) return 8u;
++    if (bank >= 0xc0u) return g_memsel ? 6u : 8u;
++    if (a >= 0x8000u) return (bank <= 0x3fu) ? 8u : (g_memsel ? 6u : 8u);
++    if (a < 0x2000u) return 8u;
++    if (a < 0x4000u) return 6u;
++    if (a < 0x4200u) return 12u;
++    if (a < 0x6000u) return 6u;
++    return 8u;
++}
++
++static inline void bridge_timing_bus(uint32_t adr) {
+     if (!s_interp_bus_timing_active) return;
+     s_interp_bus_cycles++;
+-    s_interp_bus_master+=bridge_region_speed(adr);
++    s_interp_bus_master += bridge_region_speed(adr);
+ }
+ 
+ static int bridge_continuous_read(uint32_t adr) {
+@@ -225,13 +232,38 @@ static int bridge_read_is_stable(uint32_t adr) {
+ }
+ 
  static uint8_t bridge_bus_read(void *mem, uint32_t adr) {
++    extern uint8 g_memsel;
      CpuState *cpu = (CpuState *)mem;
-     bridge_timing_bus(adr);
 +    const uint8_t bank = (uint8_t)(adr >> 16);
 +    const uint16_t a = (uint16_t)adr;
 +    if (bank == 0x7E || bank == 0x7F) {
++        if (s_interp_bus_timing_active) {
++            s_interp_bus_cycles++;
++            s_interp_bus_master += 8u;
++        }
 +        uint8_t v = cpu->ram[((uint32_t)(bank & 1) << 16) | a];
 +        cpu->open_bus = v;
 +        return v;
@@ -1954,11 +2003,16 @@ index c1e48eb..15c0735 100644
 +        (a >= 0x8000 || (bank & 0x40))) {
 +        uint8_t *bp = g_snes->cart->hiromBankPtr[bank];
 +        if (bp) {
++            if (s_interp_bus_timing_active) {
++                s_interp_bus_cycles++;
++                s_interp_bus_master += (bank >= 0x80u && g_memsel) ? 6u : 8u;
++            }
 +            uint8_t v = bp[a];
 +            cpu->open_bus = v;
 +            return v;
 +        }
 +    }
+     bridge_timing_bus(adr);
      if (!bridge_read_is_stable(adr)) s_interp_volatile_read_epoch++;
      int continuous=bridge_continuous_read(adr);
      if (continuous) s_interp_continuous_read_epoch++;
@@ -1968,7 +2022,299 @@ index c1e48eb..15c0735 100644
      if (continuous) {
          BridgeDynamicValue *d=&s_bridge_dynamic_values[(adr^(adr>>8)^(adr>>16))&63];
          if (!d->valid || d->address!=adr || d->value!=value) {
-@@ -2074,7 +2090,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+@@ -280,6 +312,13 @@ static void bridge_bus_write(void *mem, uint32_t adr, uint8_t val) {
+     bridge_timing_bus(adr);
+     g_interp_bridge_write_epoch++;
+     CpuState *cpu = (CpuState *)mem;
++    const uint8_t bank = (uint8_t)(adr >> 16);
++    const uint16_t a = (uint16_t)adr;
++    if (bank == 0x7E || bank == 0x7F) {
++        cpu->ram[((uint32_t)(bank & 1) << 16) | a] = val;
++        cpu->open_bus = val;
++        return;
++    }
+     const int is_apu_port = bridge_is_apu_port(adr);
+     if (is_apu_port && bridge_apu_port_diag_enabled()) {
+         static unsigned reports;
+@@ -287,7 +326,7 @@ static void bridge_bus_write(void *mem, uint32_t adr, uint8_t val) {
+           (unsigned)(uint16_t)adr,val,(unsigned long long)cpu->master_cycles);
+     }
+     if (is_apu_port) bridge_apu_flush(cpu);
+-    cpu_write8(cpu, (uint8)((adr >> 16) & 0xFF), (uint16)(adr & 0xFFFF), val);
++    cpu_write8(cpu, bank, a, val);
+     /* Re-sync the SPC after the port write so it can see the new data.
+      * bridge_apu_flush above consumed s_apu_pending_master, so calling it
+      * again would be a no-op.  Instead advance the SPC directly so the
+@@ -327,6 +366,41 @@ static int bridge_hw_word(uint32_t adrl, uint32_t adrh) {
+ }
+ static bool bridge_bus_read_word(void *mem, uint32_t adrl, uint32_t adrh,
+                                  uint16_t *out) {
++    if (adrh == adrl + 1u) {
++        const uint8_t bank = (uint8_t)(adrl >> 16);
++        const uint16_t a = (uint16_t)adrl;
++        if (a < 0xFFFFu) {
++            CpuState *cpu = (CpuState *)mem;
++            if (bank == 0x7E || bank == 0x7F) {
++                if (s_interp_bus_timing_active) {
++                    s_interp_bus_cycles += 2u;
++                    s_interp_bus_master += 16u;
++                }
++                const uint32_t off = ((uint32_t)(bank & 1) << 16) | a;
++                uint8_t lo = cpu->ram[off];
++                uint8_t hi = cpu->ram[off + 1u];
++                cpu->open_bus = hi;
++                *out = (uint16_t)(lo | ((uint16_t)hi << 8));
++                return true;
++            }
++            if (g_snes && g_snes->cart && g_snes->cart->hiromFast &&
++                (a >= 0x8000u || (bank & 0x40u))) {
++                uint8_t *bp = g_snes->cart->hiromBankPtr[bank];
++                if (bp) {
++                    extern uint8 g_memsel;
++                    if (s_interp_bus_timing_active) {
++                        s_interp_bus_cycles += 2u;
++                        s_interp_bus_master += (bank >= 0x80u && g_memsel) ? 12u : 16u;
++                    }
++                    uint8_t lo = bp[a];
++                    uint8_t hi = bp[a + 1u];
++                    cpu->open_bus = hi;
++                    *out = (uint16_t)(lo | ((uint16_t)hi << 8));
++                    return true;
++                }
++            }
++        }
++    }
+     if (!bridge_hw_word(adrl, adrh)) return false;
+     bridge_timing_bus(adrl);
+     bridge_timing_bus(adrh);
+@@ -400,20 +474,23 @@ void interp_bridge_test_apu_port_diag_probe(CpuState *cpu, int apu_port) {
+  * carries packed P + per-bit mirrors + m/x/emulation. Map both directions.
+  * PC has no CpuState home (control flow is host-C calls) — it is interp-only
+  * and set explicitly by the run loop, never synced. */
+-static void sync_cpu_to_interp(const CpuState *c, Interp816 *in) {
++static inline void sync_cpu_to_interp(const CpuState *c, Interp816 *in) {
+     in->a  = c->A;  in->x = c->X;  in->y = c->Y;
+     in->sp = c->S;  in->dp = c->D; in->db = c->DB; in->k = c->PB;
+     in->c  = c->_flag_C; in->z = c->_flag_Z; in->v = c->_flag_V;
+     in->n  = c->_flag_N; in->i = c->_flag_I; in->d = c->_flag_D;
+     in->mf = c->m_flag;  in->xf = c->x_flag; in->e = c->emulation;
+ }
+-static void sync_interp_to_cpu(const Interp816 *in, CpuState *c) {
++static inline void sync_interp_to_cpu(const Interp816 *in, CpuState *c) {
+     c->A = in->a;  c->X = in->x;  c->Y = in->y;
+     c->S = in->sp; c->D = in->dp; c->DB = in->db; c->PB = in->k;
+     c->_flag_C = in->c; c->_flag_Z = in->z; c->_flag_V = in->v;
+     c->_flag_N = in->n; c->_flag_I = in->i; c->_flag_D = in->d;
+     c->m_flag  = in->mf; c->x_flag = in->xf; c->emulation = in->e;
+-    cpu_mirrors_to_p(c);   /* keep packed P consistent for PHP/PLP/stack ops */
++    c->P = (uint8_t)(((in->n ? 0x80u : 0u) | (in->v ? 0x40u : 0u) |
++                      (in->mf ? 0x20u : 0u) | (in->xf ? 0x10u : 0u) |
++                      (in->d ? 0x08u : 0u) | (in->i ? 0x04u : 0u) |
++                      (in->z ? 0x02u : 0u) | (in->c ? 0x01u : 0u)));
+ }
+ 
+ /* Multi-PC pre-opcode hooks (Metal Warriors DMA widen + sprite draw-window
+@@ -1552,7 +1629,10 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+         unsigned repeats;
+     } QuiescentState;
+     QuiescentState qring[64];
+-    memset(qring, 0, sizeof qring);
++    unsigned qring_len = 0;
++    unsigned qring_next = 0;
++    uint64_t qring_epoch_w = g_interp_bridge_write_epoch;
++    uint64_t qring_epoch_r = s_interp_continuous_read_epoch;
+     /* Stable-poll detector state: the architectural state at the last few
+      * loop heads this frame branched back to (see the detector below). */
+     typedef struct PollHeadState {
+@@ -1564,30 +1644,37 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+         long step;
+     } PollHeadState;
+     PollHeadState poll_heads[4];
+-    memset(poll_heads, 0, sizeof poll_heads);
++    unsigned poll_heads_used = 0;
+     unsigned poll_head_next = 0;
+ 
+     const long step_cap = interp_step_cap();
+     long steps = 0;
+     uint64_t progress_write_epoch=g_interp_bridge_write_epoch;
+     uint64_t progress_dynamic_epoch=s_interp_dynamic_progress_epoch;
+-    /* The pre-opcode poll-shape recognition below reads instruction bytes
+-     * only under an explicit cooperative scheduler, including its nested
+-     * fallbacks. Auto-quiescent schedulers use their own state-cycle detector.
+-     * SNESRECOMP_NO_POLLGATE=1 disables the shape recognizers for diagnostics.
+-     * The reads happen outside
+-     * the bus-timing window (s_interp_bus_timing_active), so they never
+-     * contributed to master_cycles. */
+     static int s_poll_gate = -1;
+     static int s_d9ff = -1;
++    static long s_pct = -1;
++    static int s_xt = -1;
++    static int s_c2w = -1;
++    static int s_tbp = -1;
++    static int s_cycw = -1;
++    static unsigned long s_cycw_lo = 0, s_cycw_hi = 0;
+     if (s_d9ff < 0) {
+         const char *_e = getenv("SNESRECOMP_NO_D9FF");
+         s_d9ff = (_e && _e[0] && _e[0] != '0') ? 0 : 1;
+-    }
+-    if (s_poll_gate < 0) {
+-        const char *_e = getenv("SNESRECOMP_NO_POLLGATE");
++        _e = getenv("SNESRECOMP_NO_POLLGATE");
+         s_poll_gate = (_e && _e[0] && _e[0] != '0') ? 0 : 1;
+-    }
++        _e = getenv("SNESRECOMP_INTERP_PCTRACE");
++        s_pct = _e ? atol(_e) : 0; if (s_pct < 0) s_pct = 0;
++        s_interp_pctrace = s_pct != 0;
++        s_xt = getenv("SNESRECOMP_XCE_TRACE") ? 1 : 0;
++        s_c2w = getenv("SNESRECOMP_C2WATCH") ? 1 : 0;
++        s_tbp = getenv("SNESRECOMP_TRAP_BADPB") ? 1 : 0;
++        _e = getenv("SNESRECOMP_CYC_WATCH");
++        s_cycw = (_e && _e[0] && sscanf(_e, "%lx-%lx", &s_cycw_lo, &s_cycw_hi) == 2) ? 1 : 0;
++    }
++    const uint64_t apu_flush_thresh = bridge_bounce_flush_thresh();
++    const bool has_coproc = (g_snes && g_snes->cart && g_snes->cart->hasCoprocessor);
+     for (; steps < step_cap; steps++) {
+         const uint32_t pc_before = ((uint32_t)in.k << 16) | in.pc;
+ #ifdef SNESRECOMP_INTERP_PROFILE
+@@ -1620,13 +1707,9 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+         /* SNESRECOMP_INTERP_PCTRACE=N: print the PC every N steps. For the case
+          * the bail-time trace cannot reach -- a run that never bails and never
+          * returns, where the question is simply "where is it". */
+-        { static long pct = -1;
+-          if (pct < 0) { const char *e = getenv("SNESRECOMP_INTERP_PCTRACE");
+-                         pct = e ? atol(e) : 0; if (pct < 0) pct = 0;
+-                         s_interp_pctrace = pct != 0; }
+-          if (pct && (steps % pct) == 0)
++        if (s_pct && (steps % s_pct) == 0)
+             fprintf(stderr, "[pctrace] step=%ld pc=%06X op=%02X\n", steps,
+-                    (unsigned)pc_before, bridge_bus_read(cpu, pc_before)); }
++                    (unsigned)pc_before, bridge_bus_read(cpu, pc_before));
+ #if SNESRECOMP_REVERSE_DEBUG
+         /* The reverse debugger must observe whichever execution tier owns the
+          * next guest instruction. AOT blocks arrive through cpu_trace_block;
+@@ -1645,15 +1728,10 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+          * starve the handler forever. */
+         if (auto_quiescent && steps && !in.i && g_snes &&
+             (g_snes->inIrq ||
+-             (g_snes->cart && g_snes->cart->superfx &&
+-              g_snes->cart->superfx->irq_pending) ||
+-             /* The Cx4 asserts the CPU IRQ line when its program halts with
+-              * interrupts enabled ($7F51 bit 0 clear). Same shape as the GSU
+-              * line above; omitting it would starve the handler. */
+-             (g_snes->cart && g_snes->cart->cx4 &&
+-              cx4_irq_pending(g_snes->cart->cx4)) ||
+-             (g_snes->cart && g_snes->cart->sa1 &&
+-              sa1_cpu_irq_pending(g_snes->cart->sa1)))) {
++             (has_coproc &&
++              ((g_snes->cart->superfx && g_snes->cart->superfx->irq_pending) ||
++               (g_snes->cart->cx4 && cx4_irq_pending(g_snes->cart->cx4)) ||
++               (g_snes->cart->sa1 && sa1_cpu_irq_pending(g_snes->cart->sa1)))))) {
+             lle_resume_set(pc_before, INTERP_RESUME_SITE_IRQ_PENDING, in.sp);
+             sync_interp_to_cpu(&in,cpu);
+             bridge_apu_flush(cpu);
+@@ -1670,7 +1748,8 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+          * the wait; it executes the LDA $00D9 / BEQ loop with the same master
+          * timing and IRQ/deadline sampling, but avoids the full interpreter bus
+          * dispatch overhead in the battle vIRQ case. */
+-        if (s_d9ff && auto_quiescent && g_snes && !in.i &&
++        if ((pc_before & 0xC00000u) == 0xC00000u &&
++            s_d9ff && auto_quiescent && g_snes && !in.i &&
+             !s_interp_bus_timing_active && in.mf && !in.e && !in.dp &&
+             in.k == 0xC0u && (in.pc == 0x84B2u || in.pc == 0x84B4u) &&
+             g_snes->vIrqEnabled && g_snes->vTimer == 216u) {
+@@ -1773,7 +1852,8 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+          * equals the sum of per-opcode advances), so jumping the beam to
+          * the natural exit point and flushing the skipped SPC time is
+          * state-exact. Disabled with SNESRECOMP_NO_VBLANK_FF=1. */
+-        if (auto_quiescent && g_snes && !in.i && !s_lle_master_deadline &&
++        if ((pc_before & 0xC00000u) == 0xC00000u &&
++            auto_quiescent && g_snes && !in.i && !s_lle_master_deadline &&
+             ((pc_before == 0xC8F425u || pc_before == 0xC8F42Au ||
+               pc_before == 0xC8F40Fu || pc_before == 0xC8F414u ||
+               pc_before == 0xCC0538u || pc_before == 0xCC053Du ||
+@@ -1926,52 +2006,44 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+             }
+         }
+         if (auto_quiescent) {
+-            QuiescentState now;
+-            memset(&now, 0, sizeof now);
+-            now.pc=pc_before; now.a=in.a; now.x=in.x; now.y=in.y;
+-            now.sp=in.sp; now.dp=in.dp; now.db=in.db; now.k=in.k;
+-            now.c=in.c; now.z=in.z; now.v=in.v; now.n=in.n; now.i=in.i;
+-            now.d=in.d; now.mf=in.mf; now.xf=in.xf; now.e=in.e;
+-            now.write_epoch=g_interp_bridge_write_epoch; now.step=steps;
+-            now.continuous_read_epoch=s_interp_continuous_read_epoch;
+-            for (unsigned qi=0; qi<64; qi++) {
+-                QuiescentState *old=&qring[qi];
+-                if (old->step && steps-old->step<=256 &&
+-                    old->pc==now.pc && old->a==now.a && old->x==now.x &&
+-                    old->y==now.y && old->sp==now.sp && old->dp==now.dp &&
+-                    old->db==now.db && old->k==now.k && old->c==now.c &&
+-                    old->z==now.z && old->v==now.v && old->n==now.n &&
+-                    old->i==now.i && old->d==now.d && old->mf==now.mf &&
+-                    old->xf==now.xf && old->e==now.e &&
+-                    old->write_epoch==now.write_epoch &&
+-                    old->continuous_read_epoch==now.continuous_read_epoch) {
+-                    now.repeats=old->repeats+1;
+-                    if (now.repeats>=2) {
+-                        /* Stable CPU/memory state is a genuine cooperative
+-                         * wait.  The owning scheduler advances idle hardware
+-                         * to the next timer comparator or vblank and resumes
+-                         * here after servicing that event.  Burning the poll
+-                         * inside the interpreter until any enabled timer fired
+-                         * made a single host frame consume many guest frames
+-                         * and could starve rendering.  Live MMIO polls are not
+-                         * mistaken for this path: continuous_read_epoch changes
+-                         * on every such read. */
++            if (g_interp_bridge_write_epoch != qring_epoch_w ||
++                s_interp_continuous_read_epoch != qring_epoch_r) {
++                qring_epoch_w = g_interp_bridge_write_epoch;
++                qring_epoch_r = s_interp_continuous_read_epoch;
++                qring_len = 0;
++                qring_next = 0;
++            }
++            unsigned repeats = 0;
++            for (unsigned qi = 0; qi < qring_len; qi++) {
++                const QuiescentState *old = &qring[qi];
++                if (old->pc == pc_before &&
++                    old->step && steps - old->step <= 256 &&
++                    old->a == in.a && old->x == in.x && old->y == in.y &&
++                    old->sp == in.sp && old->dp == in.dp &&
++                    old->db == in.db && old->k == in.k && old->c == in.c &&
++                    old->z == in.z && old->v == in.v && old->n == in.n &&
++                    old->i == in.i && old->d == in.d && old->mf == in.mf &&
++                    old->xf == in.xf && old->e == in.e) {
++                    repeats = old->repeats + 1;
++                    if (repeats >= 2) {
+                         lle_resume_set(pc_before,
+                                        INTERP_RESUME_SITE_QUIESCENT, in.sp);
+                         s_lle_quiescent_yield = 1;
+-                        /* Flush accumulated SPC time BEFORE yielding so the
+-                         * SPC700 processes any pending port writes (Star Ocean
+-                         * boot handshake: CPU writes to $2140-$2143 and polls
+-                         * $2140 for response; without this flush the SPC stays
+-                         * frozen and the game hangs at $C8F425). */
+                         bridge_apu_flush(cpu);
+-                        sync_interp_to_cpu(&in,cpu);
++                        sync_interp_to_cpu(&in, cpu);
+                         return 1;
+                     }
+                     break;
+                 }
+             }
+-            qring[steps & 63]=now;
++            QuiescentState *dst = &qring[qring_next];
++            dst->pc = pc_before; dst->a = in.a; dst->x = in.x; dst->y = in.y;
++            dst->sp = in.sp; dst->dp = in.dp; dst->db = in.db; dst->k = in.k;
++            dst->c = in.c; dst->z = in.z; dst->v = in.v; dst->n = in.n;
++            dst->i = in.i; dst->d = in.d; dst->mf = in.mf; dst->xf = in.xf;
++            dst->e = in.e; dst->step = steps; dst->repeats = repeats;
++            qring_next = (qring_next + 1u) & 63u;
++            if (qring_len < 64u) qring_len++;
+         }
+         if (s_pre_opcode_hook_count > 0) {
+             const uint32_t key = pc_before & 0x7FFFFFu;
+@@ -2074,7 +2146,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
           * polls ($4212, APU ports, SA-1 / Super FX status) keep running here
           * where time advances. Only short backward transfers are loop heads;
           * the check is a handful of compares per taken back-branch. */
@@ -1977,7 +2323,18 @@ index c1e48eb..15c0735 100644
              ((pc_before ^ edge_from) & 0xFF0000u) == 0 &&
              (uint16_t)pc_before < (uint16_t)edge_from &&
              (uint16_t)((uint16_t)edge_from - (uint16_t)pc_before) <= 64u) {
-@@ -2101,6 +2117,8 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+@@ -2089,8 +2161,8 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+             now.volatile_read_epoch = s_interp_volatile_read_epoch;
+             now.step = steps;
+             PollHeadState *slot = NULL;
+-            for (unsigned hi = 0; hi < 4; hi++)
+-                if (poll_heads[hi].step && poll_heads[hi].pc == now.pc)
++            for (unsigned hi = 0; hi < poll_heads_used; hi++)
++                if (poll_heads[hi].pc == now.pc)
+                     slot = &poll_heads[hi];
+             if (slot && now.step - slot->step <= 256 &&
+                 slot->a == now.a && slot->x == now.x && slot->y == now.y &&
+@@ -2101,10 +2173,16 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                  slot->xf == now.xf && slot->e == now.e &&
                  slot->write_epoch == now.write_epoch &&
                  slot->volatile_read_epoch == now.volatile_read_epoch) {
@@ -1986,11 +2343,171 @@ index c1e48eb..15c0735 100644
                  return bridge_cooperative_yield(cpu, &in, pc_before, yield_pc,
                                                  INTERP_RESUME_SITE_STABLE_POLL);
              }
+-            if (!slot) slot = &poll_heads[poll_head_next++ & 3];
++            if (!slot) {
++                unsigned idx = poll_head_next++ & 3;
++                if (poll_heads_used < 4) poll_heads_used++;
++                slot = &poll_heads[idx];
++            }
+             *slot = now;
+         }
+         /* Canonical automatic-joypad wait used by synchronous message boxes:
+@@ -2307,21 +2385,17 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+         /* Focused mode-switch trace (SNESRECOMP_XCE_TRACE=1): every interpreted
+          * XCE with pc/frame/e-before — localizes which guest routine leaves the
+          * frame in emulation mode when an A/B run splits on the E flag. */
+-        {
+-            static int _xt = -1;
+-            if (_xt < 0) _xt = getenv("SNESRECOMP_XCE_TRACE") ? 1 : 0;
+-            if (_xt && op == 0xFB) {
+-                extern int snes_frame_counter;
+-                /* post-XCE e = pre-XCE carry */
+-                fprintf(stderr, "[xce] f=%d pc=$%06X e=%d->%d sp=$%04X\n",
+-                        snes_frame_counter, (unsigned)pc_before,
+-                        (int)in.e, (int)in.c, (unsigned)in.sp);
+-            }
++        if (s_xt && op == 0xFB) {
++            extern int snes_frame_counter;
++            /* post-XCE e = pre-XCE carry */
++            fprintf(stderr, "[xce] f=%d pc=$%06X e=%d->%d sp=$%04X\n",
++                    snes_frame_counter, (unsigned)pc_before,
++                    (int)in.e, (int)in.c, (unsigned)in.sp);
+         }
+-        {
++        if (trace) {
+             ITraceEnt _e = { pc_before, op };
+             if (itn < 8) head[itn] = _e;
+-            if (trace) ring[itn & 255] = _e;
++            ring[itn & 255] = _e;
+             itn++;
+             extern int snes_frame_counter;
+             ITraceRecentEnt *_g =
+@@ -2335,17 +2409,14 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+             edge_from = pc_before & 0xFFFFFFu;
+             edge_op = op;
+             edge_expect = interp_fallthrough_pc(pc_before, op, in.mf, in.xf);
++        } else {
++            if (itn < 8) {
++                head[itn].pc = pc_before;
++                head[itn].op = op;
++            }
++            itn++;
++            edge_from = pc_before & 0xFFFFFFu;
+         }
+-        /* Env-gated diagnostic (SNESRECOMP_C2WATCH=1): log every interpreted
+-         * opcode in the menu-blit range $C2:FC40-$C2:FF00 with the live mode
+-         * bits and the instruction bytes AS THE RECOMP FETCHES THEM through
+-         * the runtime mapping (cpu_read8). Decisive for the C2 AOT: runtime
+-         * bytes vs static ROM at addr&0xFFFFF (SDD1 MMC) vs classic LoROM
+-         * ((bank-0xC0)<<15 | (pc16-0x8000)), and the real entry/mx. Capped
+-         * at 3000 entries; off by default, zero cost when off. Reads happen
+-         * outside the bus-timing window (pre-runOpcode), so no cycle effect. */
+-        static int s_c2w = -1;
+-        if (s_c2w < 0) s_c2w = getenv("SNESRECOMP_C2WATCH") ? 1 : 0;
+         if (s_c2w) {
+             static int s_c2w_n = 0;
+             if (s_c2w_n < 3000 && pc_before >= 0xC2FC40u &&
+@@ -2384,10 +2455,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+          * return-frame bank byte). Trap the FIRST such step and dump the
+          * recent ring — the transfer that produced it is the last few lines.
+          * Env-gated so it costs nothing in normal runs. */
+-        {
+-            static int _tbp = -1;
+-            if (_tbp < 0) _tbp = getenv("SNESRECOMP_TRAP_BADPB") ? 1 : 0;
+-            if (_tbp) {
++        if (s_tbp) {
+                 uint8_t _pbnk = (uint8_t)((pc_before >> 16) & 0xFF);
+                 int _valid = (_pbnk <= 0x3F) ||
+                              (_pbnk >= 0x80 && _pbnk <= 0xBF) ||
+@@ -2410,7 +2478,6 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+                     fflush(stderr);
+                     exit(43);
+                 }
+-            }
+         }
+ 
+         /* Subroutine calls: JSR abs (0x20, 3B), JSL (0x22, 4B),
+@@ -2480,41 +2547,22 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+             snes_refresh_charge();
+             cpu->coprocessor_master_cycles = cpu->master_cycles;
+             if (g_snes) snes_sync_master_clock(g_snes, cpu->master_cycles);
+-            if (g_snes && g_snes->cart)
++            if (has_coproc)
+                 cart_sync_coprocessors(g_snes->cart, cpu->master_cycles);
+ #ifdef SNES_COSIM
+-            /* Shared APU clock (common_rtl.h): the guest-time advance is a
+-             * per-side clock (master-cycle accounting differs between the
+-             * interp and compiled models), so under SNES_COSIM_APU_SHARED the
+-             * SPC is paced ONLY by the HW-touch estimate — identical on both
+-             * sides of an A/B pair. The opcode's own port access (if any)
+-             * paces via rtl_accumulate_apu_catchup like compiled code. */
+             if (!cosim_apu_shared_clock())
+ #endif
+             {
+-                /* Guest-time APU, batched (see bridge_apu_flush): accumulate;
+-                 * convert on APU-port access / ~4096 master / exits. */
+                 if (rtl_apu_extended_frame_timing() ||
+                     !interp_bridge_use_absolute_apu_timeline(
+                         rtl_apu_frame_timeline_active(),
+-                        g_snes && cart_has_sa1(g_snes->cart), false)) {
++                        has_coproc && cart_has_sa1(g_snes->cart), false)) {
+                     s_apu_pending_master += _master;
+-                    if (s_apu_pending_master >= bridge_bounce_flush_thresh()) bridge_apu_flush(cpu);
++                    if (s_apu_pending_master >= apu_flush_thresh) bridge_apu_flush(cpu);
+                 }
+             }
+         }
+ 
+-        /* Env-gated per-instruction cycle watch (SNESRECOMP_CYC_WATCH="lo-hi"
+-         * hex pc24): log the LLE charge components for each interpreted
+-         * opcode in range, to diff against the AOT block charges and isolate
+-         * cycle-accounting mismatches (e.g. the C2 blit AOT drift). */
+-        static int s_cycw = -1;
+-        static unsigned long s_cycw_lo = 0, s_cycw_hi = 0;
+-        if (s_cycw < 0) {
+-            const char *_e = getenv("SNESRECOMP_CYC_WATCH");
+-            s_cycw = (_e && _e[0] &&
+-                      sscanf(_e, "%lx-%lx", &s_cycw_lo, &s_cycw_hi) == 2) ? 1 : 0;
+-        }
+         if (s_cycw && pc_before >= s_cycw_lo && pc_before <= s_cycw_hi) {
+             extern int snes_frame_counter;
+             fprintf(stderr,
+@@ -2536,12 +2584,8 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+              progress_dynamic_epoch != s_interp_dynamic_progress_epoch)) {
+             progress_write_epoch=g_interp_bridge_write_epoch;
+             progress_dynamic_epoch=s_interp_dynamic_progress_epoch;
+-            /* Flush accumulated SPC time on every progress checkpoint so the
+-             * SPC700 keeps pace during boot handshakes (Star Ocean: SPC700
+-             * upload → poll $2140 for response).  Without this the SPC only
+-             * advances at port accesses and threshold crossings, which may
+-             * leave it frozen during long code sequences. */
+-            bridge_apu_flush(cpu);
++            if (s_apu_pending_master >= apu_flush_thresh)
++                bridge_apu_flush(cpu);
+             steps=0;
+         }
+ 
 diff --git a/runner/src/snes/ppu.c b/runner/src/snes/ppu.c
-index 25dcfe0..212a58c 100644
+index 25dcfe0..34821a8 100644
 --- a/runner/src/snes/ppu.c
 +++ b/runner/src/snes/ppu.c
-@@ -173,7 +173,19 @@ void ppu_rb_residue_set(Ppu *ppu, const PpuRollbackResidue *in) {
+@@ -104,6 +104,7 @@ void ppu_reset(Ppu* ppu) {
+   ppu->vramIncrement = 1;
+   ppu->wsOamMotionGraceOn = 1;
+   ppu->wsOamMotionLastLine = -1;
++  ppu->cgramRgbDirty = 1;
+ }
+ 
+ void ppu_saveload(Ppu *ppu, SaveLoadInfo *sli) {
+@@ -127,6 +128,7 @@ void ppu_saveload(Ppu *ppu, SaveLoadInfo *sli) {
+   if (memcmp(oam_before, ppu->oam, sizeof(oam_before)) != 0 ||
+       memcmp(high_before, ppu->highOam, sizeof(high_before)) != 0)
+     ppu->oamWriteCount++;
++  ppu->cgramRgbDirty = 1;
+ }
+ 
+ void PpuResetWidescreenOamHistory(Ppu *ppu) {
+@@ -173,7 +175,19 @@ void ppu_rb_residue_set(Ppu *ppu, const PpuRollbackResidue *in) {
  // never affects guest state. Unset/0xff = all layers (normal).
  uint8_t g_snes_ppu_dbg_layer_mask = 0xff;
  
@@ -2010,10 +2527,13 @@ index 25dcfe0..212a58c 100644
    static bool mask_init;
    if (!mask_init) {
      mask_init = true;
-@@ -831,6 +843,18 @@ void ppu_runLine(Ppu* ppu, int line) {
+@@ -829,6 +843,19 @@ void ppu_runLine(Ppu* ppu, int line) {
+         ((i << 3) | (i >> 2)) * ppu_brightness / 15;
+       // Store 31 extra entries to remove the need for clamping to 31.
        memset(&ppu->brightnessMult[32], ppu->brightnessMult[31], 31);
-     }
- 
++      ppu->cgramRgbDirty = 1;
++    }
++
 +    /* A host compositing this line itself (see g_ppu_skip_line_pixels) gets
 +     * every register-side effect of the line but no pixels. */
 +    if (g_ppu_skip_line_pixels) {
@@ -2024,12 +2544,10 @@ index 25dcfe0..212a58c 100644
 +        ppu->lineHasSprites = !PPU_forcedBlank(ppu) && ppu_evaluateSprites(ppu, line - 1);
 +      }
 +      return;
-+    }
-+
+     }
+ 
      // evaluate sprites
-     ClearBackdrop(ppu, &ppu->objBuffer);
-     if (ppu->overlayRenderBuffer[kPpuOverlaySource_Obj])
-@@ -1278,13 +1302,112 @@ static void PpuDrawBackgroundBig(Ppu *ppu, PpuPixelPrioBufs *dstbuf, uint y,
+@@ -1278,13 +1305,100 @@ static void PpuDrawBackgroundBig(Ppu *ppu, PpuPixelPrioBufs *dstbuf, uint y,
    if (((sy >> 9) & 1) && PPU_bgTilemapHigher(ppu, layer))
      sc_row += PPU_bgTilemapWider(ppu, layer) ? 0x800 : 0x400;
  
@@ -2039,33 +2557,34 @@ index 25dcfe0..212a58c 100644
 +  const bool ws_shadow = WsShadowLayerActive((int)layer);
 +
 +  /* Fast tiled 8-pixel-at-a-time 4bpp path (100% bit-identical to the scalar
-+   * loop below). Eliminates per-pixel VRAM reads and skips transparent 8x8
-+   * subtiles in one branch — critical for 16x16-tile games like Secret of
-+   * Evermore where both BG1 and BG2 are 4bpp big-tile layers. */
++   * loop below). Uses 2KB bitplane expansion LUTs to decode all 8 pixels of a
++   * subtile in 4 table loads + 3 shifts + 3 ORs — critical for 16x16-tile games
++   * like Secret of Evermore where both BG1 and BG2 are 4bpp big-tile layers. */
 +  if (bpp == 4 && !mosaic && !ws_shadow) {
++    static uint64_t s_bp_norm[256];
++    static uint64_t s_bp_flip[256];
++    static bool s_bp_ready = false;
++    if (!s_bp_ready) {
++      for (unsigned b = 0; b < 256u; ++b) {
++        uint64_t vn = 0, vf = 0;
++        for (unsigned k = 0; k < 8u; ++k) {
++          vn |= (uint64_t)((b >> (7u - k)) & 1u) << (k * 8u);
++          vf |= (uint64_t)((b >> k) & 1u) << (k * 8u);
++        }
++        s_bp_norm[b] = vn;
++        s_bp_flip[b] = vf;
++      }
++      s_bp_ready = true;
++    }
 +    const unsigned py_norm = (unsigned)sy & 15u;
 +    const unsigned py_flip = 15u - py_norm;
 +    const int tileadr_n0 = tileadr + (int)(py_norm & 7u);
 +    const int tileadr_f0 = tileadr + (int)(py_flip & 7u);
 +    const unsigned row_n = (py_norm >> 3) << 4;
 +    const unsigned row_f = (py_flip >> 3) << 4;
-+#define BIG4_PIX_N(i) do { \
-+    if (bits & (0x80808080u >> (i))) { \
-+      if (z > dstz[i]) { \
-+        unsigned p = ((bits >> (7 - (i))) & 1u) | ((bits >> (14 - (i))) & 2u) | \
-+                     ((bits >> (21 - (i))) & 4u) | ((bits >> (28 - (i))) & 8u); \
-+        dstz[i] = z + (PpuZbufType)p; \
-+      } \
-+    } \
-+  } while (0)
-+#define BIG4_PIX_F(i) do { \
-+    if (bits & (0x01010101u << (i))) { \
-+      if (z > dstz[i]) { \
-+        unsigned p = ((bits >> (i)) & 1u) | ((bits >> (7 + (i))) & 2u) | \
-+                     ((bits >> (14 + (i))) & 4u) | ((bits >> (21 + (i))) & 8u); \
-+        dstz[i] = z + (PpuZbufType)p; \
-+      } \
-+    } \
++#define BIG4_LUT_PIX(i) do { \
++    unsigned p = (unsigned)((packed >> ((i) * 8)) & 0xffu); \
++    if (p && z > dstz[i]) dstz[i] = (PpuZbufType)(z + p); \
 +  } while (0)
 +    for (size_t windex = 0; windex < win.nr; windex++) {
 +      if (win.bits & (1 << windex))
@@ -2094,33 +2613,21 @@ index 25dcfe0..212a58c 100644
 +        if (bits) {
 +          const PpuZbufType z =
 +              ((tile & 0x2000) ? zhi : zlo) + ((tile & 0x1c00) >> 6);
++          const uint64_t *tbl = hflip ? s_bp_flip : s_bp_norm;
++          const uint64_t packed =
++              tbl[bits & 0xffu] |
++              (tbl[(bits >> 8) & 0xffu] << 1) |
++              (tbl[(bits >> 16) & 0xffu] << 2) |
++              (tbl[bits >> 24] << 3);
 +          if (curw == 8) {
-+            if (!hflip) {
-+              BIG4_PIX_N(0); BIG4_PIX_N(1); BIG4_PIX_N(2); BIG4_PIX_N(3);
-+              BIG4_PIX_N(4); BIG4_PIX_N(5); BIG4_PIX_N(6); BIG4_PIX_N(7);
-+            } else {
-+              BIG4_PIX_F(0); BIG4_PIX_F(1); BIG4_PIX_F(2); BIG4_PIX_F(3);
-+              BIG4_PIX_F(4); BIG4_PIX_F(5); BIG4_PIX_F(6); BIG4_PIX_F(7);
-+            }
++            BIG4_LUT_PIX(0); BIG4_LUT_PIX(1); BIG4_LUT_PIX(2); BIG4_LUT_PIX(3);
++            BIG4_LUT_PIX(4); BIG4_LUT_PIX(5); BIG4_LUT_PIX(6); BIG4_LUT_PIX(7);
 +          } else {
-+            if (!hflip) {
-+              for (int k = 0; k < curw; k++) {
-+                const int i = off + k;
-+                if ((bits & (0x80808080u >> i)) && z > dstz[k]) {
-+                  unsigned p = ((bits >> (7 - i)) & 1u) | ((bits >> (14 - i)) & 2u) |
-+                               ((bits >> (21 - i)) & 4u) | ((bits >> (28 - i)) & 8u);
-+                  dstz[k] = z + (PpuZbufType)p;
-+                }
-+              }
-+            } else {
-+              for (int k = 0; k < curw; k++) {
-+                const int i = off + k;
-+                if ((bits & (0x01010101u << i)) && z > dstz[k]) {
-+                  unsigned p = ((bits >> i) & 1u) | ((bits >> (7 + i)) & 2u) |
-+                               ((bits >> (14 + i)) & 4u) | ((bits >> (21 + i)) & 8u);
-+                  dstz[k] = z + (PpuZbufType)p;
-+                }
-+              }
++            uint64_t sh = packed >> (off * 8);
++            for (int k = 0; k < curw; k++, sh >>= 8) {
++              unsigned p = (unsigned)(sh & 0xffu);
++              if (p && z > dstz[k])
++                dstz[k] = (PpuZbufType)(z + p);
 +            }
 +          }
 +        }
@@ -2128,8 +2635,7 @@ index 25dcfe0..212a58c 100644
 +        dstz += curw;
 +      }
 +    }
-+#undef BIG4_PIX_N
-+#undef BIG4_PIX_F
++#undef BIG4_LUT_PIX
 +    return;
 +  }
 +
@@ -2143,7 +2649,7 @@ index 25dcfe0..212a58c 100644
      for (int screen_x = left; screen_x < right; screen_x++, dstz++) {
        const int mx = mosaic ? PpuMosaicAt(ppu, screen_x) : screen_x;
        const int sx = mx + ppu->hScroll[layer];
-@@ -1571,7 +1694,8 @@ static void PpuDrawBackground_2bpp(Ppu *ppu, PpuPixelPrioBufs *dstbuf, uint y, b
+@@ -1571,7 +1685,8 @@ static void PpuDrawBackground_2bpp(Ppu *ppu, PpuPixelPrioBufs *dstbuf, uint y, b
      win.edges[5] = 256 + ppu->extraLeftRight;
      ws_bias[0] = ppu->extraLeftRight;
      ws_bias[4] = -(int16)ppu->extraLeftRight;
@@ -2153,7 +2659,7 @@ index 25dcfe0..212a58c 100644
      PpuApplyMarginGap(ppu, layer, &win, ws_bias);
    }
    y += ppu->vScroll[layer];
-@@ -2236,6 +2360,117 @@ static void PpuFinishBackgroundOverlay(Ppu *ppu, uint y, bool sub,
+@@ -2236,6 +2351,195 @@ static void PpuFinishBackgroundOverlay(Ppu *ppu, uint y, bool sub,
    }
  }
  
@@ -2192,6 +2698,9 @@ index 25dcfe0..212a58c 100644
 +  const unsigned line_y = mosaic ? ppu->mosaicModulo[y] : y;
 +  const unsigned words_per_tile = (bpp == 8) ? 32u : 8u;
 +
++  const uint16 *vram = PpuRenderVram(ppu);
++  const bool fast_8x8 = !mosaic && !big;
++
 +  for (size_t windex = 0; windex < win.nr; windex++) {
 +    if (win.bits & (1 << windex))
 +      continue;
@@ -2200,6 +2709,81 @@ index 25dcfe0..212a58c 100644
 +    const int sample_bias = ws_bias[windex];
 +    PpuZbufType *dstz =
 +        ppu->bgBuffers[sub].data + left + kPpuExtraLeftRight;
++    if (fast_8x8) {
++      int screen_x = left;
++      const int hscroll_base = (int)(hscroll & ~7u);
++      while (screen_x < right) {
++        const int x_in_map = (screen_x + sample_bias) + (int)hscroll;
++        const int sub_x = x_in_map & 7;
++        int run = 8 - sub_x;
++        if (screen_x + run > right) run = right - screen_x;
++
++        unsigned hoffset = hscroll;
++        unsigned voffset = vscroll;
++        const int column = ((x_in_map - sub_x) - hscroll_base) >> 3;
++        bool hopt_applied = false;
++        if (column > 0) {
++          const unsigned opt_pos =
++              (opt_hscroll + (unsigned)((column - 1) * 8)) & opt_coord_mask;
++          const int opt_x = opt_pos >> opt_shift;
++          const uint16 cell = PpuReadTilemapEntry(ppu, 2, opt_x, opt_row);
++          if (cell & enable) {
++            if (cell & 0x8000u) {
++              voffset = cell & 0x3ffu;
++            } else {
++              hoffset = (cell & 0x3f8u) | (hscroll & 7u);
++              hopt_applied = true;
++            }
++          }
++        }
++
++        const int sx0_signed = hopt_applied
++            ? ((int)(hoffset & 0x3f8u) + column * 8 + sub_x)
++            : x_in_map;
++        const unsigned sx0 = (unsigned)sx0_signed & 0x1ffu;
++        const unsigned sy = (voffset + line_y) & 0x1ffu;
++        const uint16 tile = PpuReadTilemapEntry(ppu, layer, sx0 >> 3, sy >> 3);
++        const unsigned py = (tile & 0x8000u) ? (7u - (sy & 7u)) : (sy & 7u);
++        const unsigned addr =
++            (tileadr + (unsigned)(tile & 0x3ffu) * words_per_tile + py) & 0x7fffu;
++        const uint16 p01 = vram[addr];
++        if (bpp == 8) {
++          const uint16 p23 = vram[(addr + 8u) & 0x7fffu];
++          const uint16 p45 = vram[(addr + 16u) & 0x7fffu];
++          const uint16 p67 = vram[(addr + 24u) & 0x7fffu];
++          if (p01 | p23 | p45 | p67) {
++            const PpuZbufType z = (tile & 0x2000u) ? zhi : zlo;
++            const bool hflip = (tile & 0x4000u) != 0;
++            const unsigned px0 = sx0 & 7u;
++            for (int k = 0; k < run; ++k) {
++              const unsigned bit = hflip ? (px0 + (unsigned)k) : (7u - (px0 + (unsigned)k));
++              const unsigned pixel =
++                  ((p01 >> bit) & 1u) | (((p01 >> (bit + 8u)) & 1u) << 1) |
++                  (((p23 >> bit) & 1u) << 2) | (((p23 >> (bit + 8u)) & 1u) << 3) |
++                  (((p45 >> bit) & 1u) << 4) | (((p45 >> (bit + 8u)) & 1u) << 5) |
++                  (((p67 >> bit) & 1u) << 6) | (((p67 >> (bit + 8u)) & 1u) << 7);
++              if (pixel && z > dstz[k])
++                dstz[k] = (PpuZbufType)(z + pixel);
++            }
++          }
++        } else if (p01) {
++          const PpuZbufType z = (tile & 0x2000u) ? zhi : zlo;
++          const unsigned pal = (tile & 0x1c00u) >> 8;
++          const bool hflip = (tile & 0x4000u) != 0;
++          const unsigned px0 = sx0 & 7u;
++          for (int k = 0; k < run; ++k) {
++            const unsigned bit = hflip ? (px0 + (unsigned)k) : (7u - (px0 + (unsigned)k));
++            const unsigned pixel =
++                ((p01 >> bit) & 1u) | (((p01 >> (bit + 8u)) & 1u) << 1);
++            if (pixel && z > dstz[k])
++              dstz[k] = (PpuZbufType)(z + pal + pixel);
++          }
++        }
++        screen_x += run;
++        dstz += run;
++      }
++      continue;
++    }
 +    for (int screen_x = left; screen_x < right; screen_x++, dstz++) {
 +      const int mx = mosaic ? PpuMosaicAt(ppu, screen_x) : screen_x;
 +      const int source_screen_x = mx + sample_bias;
@@ -2271,7 +2855,7 @@ index 25dcfe0..212a58c 100644
  static void PpuDrawBackgrounds(Ppu *ppu, int y, bool sub) {
    // Top 4 bits contain the prio level, and bottom 4 bits the layer type.
    // SPRITE_PRIO_TO_PRIO can be used to convert from obj prio to this prio.
-@@ -2330,7 +2565,19 @@ static void PpuDrawBackgrounds(Ppu *ppu, int y, bool sub) {
+@@ -2330,7 +2634,19 @@ static void PpuDrawBackgrounds(Ppu *ppu, int y, bool sub) {
      else
        PpuDrawBackground_4bpp(ppu, &ppu->bgBuffers[sub], y, sub, 1,
                               0xb100, 0x7100);
@@ -2292,7 +2876,7 @@ index 25dcfe0..212a58c 100644
      // mode 7
      PpuPixelPrioBufs *layerbuf = PpuBeginBackgroundOverlay(ppu, y, sub, 0);
      PpuDrawBackground_mode7(ppu, layerbuf, y, sub, 0x5000);
-@@ -2348,6 +2595,14 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
+@@ -2348,6 +2664,14 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
      memset(dst, 0, n);
      return;
    }
@@ -2307,7 +2891,7 @@ index 25dcfe0..212a58c 100644
  
    // Default background is backdrop
    ClearBackdrop(ppu, &ppu->bgBuffers[0]);
-@@ -2420,6 +2675,18 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
+@@ -2420,11 +2744,37 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
  
    uint32 *dst = (uint32*)&ppu->renderBuffer[(y - 1) * ppu->renderPitch], *dst_org = dst;
  
@@ -2326,7 +2910,26 @@ index 25dcfe0..212a58c 100644
    dst += compose_full_budget ? 0 : (ppu->extraLeftRight - ppu->extraLeftCur);
  
    uint32 hud_world_left = kPpuExtraLeftRight - ppu->extraLeftCur;
-@@ -2432,45 +2699,49 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
+   uint32 hud_world_right = kPpuExtraLeftRight + 256 + ppu->extraRightCur;
+ 
++  if (ppu->cgramRgbDirty) {
++    const uint8 *bmult = ppu->brightnessMult;
++    for (int ci = 0; ci < 256; ++ci) {
++      uint32 col = ppu->cgram[ci];
++      ppu->cgramRgb[ci] =
++          ((uint32)bmult[col & 0x1f] << 16) |
++          ((uint32)bmult[(col >> 5) & 0x1f] << 8) |
++          (uint32)bmult[(col >> 10) & 0x1f];
++    }
++    ppu->cgramRgbDirty = 0;
++  }
++  const bool fast_cgram = (ppu->extraObjectCount == 0);
++  const uint32 *cgram_rgb = ppu->cgramRgb;
++
+   uint32 windex = 0;
+   do {
+     uint32 left = cwin.edges[windex] + kPpuExtraLeftRight, right = cwin.edges[windex + 1] + kPpuExtraLeftRight;
+@@ -2432,73 +2782,142 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
      uint32 clip_color_mask = (cw_clip_math & 1) ? 0x1f : 0;
      uint32 math_enabled_cur = PPU_mathEnabled(ppu) & ((cw_clip_math & 0x100) ? -1 : 0);
      uint32 fixed_color = ppu->fixedColor;
@@ -2345,22 +2948,30 @@ index 25dcfe0..212a58c 100644
 -             (main_layer == 4 || main_layer == 6));
 -        if (outside_world && !keep_hud) {
 -          dst[0] = 0;
--        } else {
++      if (all_in_world) {
++        if (fast_cgram && clip_color_mask == 0x1f) {
++          const uint16 *bg0 = ppu->bgBuffers[0].data;
++          do {
++            dst[0] = cgram_rgb[bg0[i] & 0xff];
++          } while (dst++, ++i < right);
++        } else if (clip_color_mask == 0) {
++          memset(dst, 0, (size_t)(right - i) * sizeof(uint32));
++          dst += (right - i);
+         } else {
 -          uint32 color = PpuPixelColor(ppu,pixel,i);
 -          dst[0] = ppu->brightnessMult[color & clip_color_mask] << 16 |
 -            ppu->brightnessMult[(color >> 5) & clip_color_mask] << 8 |
 -            ppu->brightnessMult[(color >> 10) & clip_color_mask];
--        }
++          const uint8 *bmult = ppu->brightnessMult;
++          do {
++            uint16 pixel = ppu->bgBuffers[0].data[i];
++            uint32 color = PpuPixelColor(ppu, pixel, i);
++            dst[0] = bmult[color & clip_color_mask] << 16 |
++              bmult[(color >> 5) & clip_color_mask] << 8 |
++              bmult[(color >> 10) & clip_color_mask];
++          } while (dst++, ++i < right);
+         }
 -      } while (dst++, ++i < right);
-+      if (all_in_world) {
-+        const uint8 *bmult = ppu->brightnessMult;
-+        do {
-+          uint16 pixel = ppu->bgBuffers[0].data[i];
-+          uint32 color = PpuPixelColor(ppu, pixel, i);
-+          dst[0] = bmult[color & clip_color_mask] << 16 |
-+            bmult[(color >> 5) & clip_color_mask] << 8 |
-+            bmult[(color >> 10) & clip_color_mask];
-+        } while (dst++, ++i < right);
 +      } else {
 +        do {
 +          uint16 pixel = ppu->bgBuffers[0].data[i];
@@ -2373,6 +2984,8 @@ index 25dcfe0..212a58c 100644
 +               (main_layer == 4 || main_layer == 6));
 +          if (outside_world && !keep_hud) {
 +            dst[0] = 0;
++          } else if (fast_cgram && clip_color_mask == 0x1f) {
++            dst[0] = cgram_rgb[pixel & 0xff];
 +          } else {
 +            uint32 color = PpuPixelColor(ppu,pixel,i);
 +            dst[0] = ppu->brightnessMult[color & clip_color_mask] << 16 |
@@ -2399,15 +3012,66 @@ index 25dcfe0..212a58c 100644
 -        if (outside_world && !keep_hud) {
 -          dst[0] = 0;
 -        } else {
+-          uint32 color = PpuPixelColor(ppu,pixel,i), color2;
 +      if (all_in_world) {
++        const uint16 *bg0 = ppu->bgBuffers[0].data;
++        const uint16 *bg1 = ppu->bgBuffers[1].data;
++        const bool fast_nomath = fast_cgram && clip_color_mask == 0x1f;
 +        do {
-+          uint16 pixel = ppu->bgBuffers[0].data[i];
++          uint16 pixel = bg0[i];
 +          uint8 main_layer = (pixel >> 8) & 0xf;
-           uint32 color = PpuPixelColor(ppu,pixel,i), color2;
++          if (!(math_enabled_cur & (1 << main_layer))) {
++            if (fast_nomath) {
++              dst[0] = cgram_rgb[pixel & 0xff];
++            } else {
++              uint32 color = PpuPixelColor(ppu, pixel, i);
++              dst[0] = ppu->brightnessMult[(color >> 10) & clip_color_mask] |
++                       (ppu->brightnessMult[(color >> 5) & clip_color_mask] << 8) |
++                       (ppu->brightnessMult[color & clip_color_mask] << 16);
++            }
++            continue;
++          }
++          uint32 color = fast_cgram ? ppu->cgram[pixel & 0xff] : PpuPixelColor(ppu,pixel,i), color2;
            uint32 r = color & clip_color_mask;
            uint32 g = (color >> 5) & clip_color_mask;
-@@ -2497,8 +2768,49 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
-             }
+           uint32 b = (color >> 10) & clip_color_mask;
+           uint8 *color_map = ppu->brightnessMult;
+-          if (math_enabled_cur & (1 << main_layer)) {
+-            if (math_enabled_cur & 0x100) {  // addSubscreen ?
+-              if ((ppu->bgBuffers[1].data[i] & 0xff) != 0)
+-                color2 = PpuPixelColor(ppu,ppu->bgBuffers[1].data[i],i), color_map = half_color_map;
+-              else  // Don't halve if PPU_addSubscreen(ppu) && backdrop
+-                color2 = fixed_color;
+-            } else {
+-              color2 = fixed_color, color_map = half_color_map;
+-            }
+-            uint32 r2 = (color2 & 0x1f), g2 = ((color2 >> 5) & 0x1f), b2 = ((color2 >> 10) & 0x1f);
+-            if (math_enabled_cur & 0x200) {  // subtractColor?
+-              r = (r >= r2) ? r - r2 : 0;
+-              g = (g >= g2) ? g - g2 : 0;
+-              b = (b >= b2) ? b - b2 : 0;
+-            } else {
+-              r += r2;
+-              g += g2;
+-              b += b2;
+-            }
++          if (math_enabled_cur & 0x100) {  // addSubscreen ?
++            if ((bg1[i] & 0xff) != 0)
++              color2 = fast_cgram ? ppu->cgram[bg1[i] & 0xff] : PpuPixelColor(ppu,bg1[i],i), color_map = half_color_map;
++            else  // Don't halve if PPU_addSubscreen(ppu) && backdrop
++              color2 = fixed_color;
++          } else {
++            color2 = fixed_color, color_map = half_color_map;
++          }
++          uint32 r2 = (color2 & 0x1f), g2 = ((color2 >> 5) & 0x1f), b2 = ((color2 >> 10) & 0x1f);
++          if (math_enabled_cur & 0x200) {  // subtractColor?
++            r = (r >= r2) ? r - r2 : 0;
++            g = (g >= g2) ? g - g2 : 0;
++            b = (b >= b2) ? b - b2 : 0;
++          } else {
++            r += r2;
++            g += g2;
++            b += b2;
            }
            dst[0] = color_map[b] | color_map[g] << 8 | color_map[r] << 16;
 -        }
@@ -2458,11 +3122,28 @@ index 25dcfe0..212a58c 100644
      }
    } while (cw_clip_math >>= 1, ++windex < cwin.nr);
  
+@@ -3574,6 +3993,7 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
+         ppu->cgramBuffer = val;
+       } else {
+         ppu->cgram[ppu->cgramPointer++] = (val << 8) | ppu->cgramBuffer;
++        ppu->cgramRgbDirty = 1;
+       }
+       ppu->cgramSecondWrite = !ppu->cgramSecondWrite;
+       break;
 diff --git a/runner/src/snes/ppu.h b/runner/src/snes/ppu.h
-index 9263633..1a97df7 100644
+index 9263633..063535a 100644
 --- a/runner/src/snes/ppu.h
 +++ b/runner/src/snes/ppu.h
-@@ -654,6 +654,11 @@ void ppu_wlog_position(uint32_t *frame, int16_t *line);
+@@ -350,6 +350,8 @@ struct Ppu {
+   uint8_t *overlayRenderBuffer[kPpuOverlaySource_Count];
+   uint8_t brightnessMult[32 + 31];
+   uint8_t brightnessMultHalf[32 * 2];
++  uint32_t cgramRgb[256];
++  uint8_t cgramRgbDirty;
+   uint8_t mosaicModulo[kPpuXPixels];
+ 
+   // Host-only widescreen state; excluded from savestates and cleared by reset.
+@@ -654,6 +656,11 @@ void ppu_wlog_position(uint32_t *frame, int16_t *line);
  
  void ppu_saveload(Ppu *ppu, SaveLoadInfo *sli);
  void PpuBeginDrawing(Ppu *ppu, uint8_t *pixels, size_t pitch, uint32_t render_flags);
@@ -2474,11 +3155,34 @@ index 9263633..1a97df7 100644
  void PpuResetWidescreenOamHistory(Ppu *ppu);
  
  /* Rollback seam for PPU state that lives WITHIN a frame.
+diff --git a/runner/src/snes/snes.c b/runner/src/snes/snes.c
+index 5c03cfe..a3b3625 100644
+--- a/runner/src/snes/snes.c
++++ b/runner/src/snes/snes.c
+@@ -605,6 +605,18 @@ void snes_sync_master_clock(Snes *snes, uint64_t master_clock) {
+     return;
+   }
+   uint64_t delta=master_clock-snes->beamMasterLast;
++  if (delta <= 64u && !snes->inIrq && !snes->autoJoyTimer) {
++    uint32_t h = snes->hPos;
++    uint32_t next_h = h + (uint32_t)delta;
++    bool safe_h = (next_h < 1024u) || (h >= 1024u && next_h < 1364u);
++    if (safe_h &&
++        ((!snes->hIrqEnabled && !snes->vIrqEnabled) ||
++         (snes->vIrqEnabled && snes->vPos != snes->vTimer))) {
++      snes->hPos = (uint16_t)next_h;
++      snes->beamMasterLast = master_clock;
++      return;
++    }
++  }
+   while(delta) {
+     uint32_t chunk=delta>UINT32_MAX?UINT32_MAX:(uint32_t)delta;
+     uint64_t before=snes->beamMasterLast;
 diff --git a/runner/src/snes_rewind.c b/runner/src/snes_rewind.c
-index 3507658..7343262 100644
+index 3507658..f8681b5 100644
 --- a/runner/src/snes_rewind.c
 +++ b/runner/src/snes_rewind.c
-@@ -196,11 +196,16 @@ void snes_rewind_note_frame(void) {
+@@ -196,14 +196,27 @@ void snes_rewind_note_frame(void) {
  }
  
  void snes_rewind_note_framebuffer(const uint32_t *fb, int width, int height) {
@@ -2490,13 +3194,27 @@ index 3507658..7343262 100644
      int x, y;
 -    if (!snes_rewind_enabled() || !fb || width <= 0 || height <= 0 || s_open)
 +    if (!snes_rewind_enabled() || !fb || width <= 0 || height <= 0 || stride < width || s_open)
++        return;
++    /* Only downsample on frames that snes_rewind_note_frame() will actually
++     * snapshot — avoids 5/6 (or 11/12) redundant per-frame thumbnail passes. */
++    if (s_frame_tick + 1 < s_interval)
          return;
-     for (y = 0; y < RW_THUMB_H; y++) {
+-    for (y = 0; y < RW_THUMB_H; y++) {
 -        const uint32_t *row = fb + (size_t)(y * height / RW_THUMB_H) * (size_t)width;
-+        const uint32_t *row = fb + (size_t)(y * height / RW_THUMB_H) * (size_t)stride;
++    const uint32_t step_x = ((uint32_t)width << 16) / (uint32_t)RW_THUMB_W;
++    const uint32_t step_y = ((uint32_t)height << 16) / (uint32_t)RW_THUMB_H;
++    uint32_t sy = 0;
++    for (y = 0; y < RW_THUMB_H; y++, sy += step_y) {
++        const uint32_t *row = fb + (size_t)(sy >> 16) * (size_t)stride;
          uint32_t *out = s_live_thumb + (size_t)y * RW_THUMB_W;
-         for (x = 0; x < RW_THUMB_W; x++)
-             out[x] = row[x * width / RW_THUMB_W] | 0xFF000000u;
+-        for (x = 0; x < RW_THUMB_W; x++)
+-            out[x] = row[x * width / RW_THUMB_W] | 0xFF000000u;
++        uint32_t sx = 0;
++        for (x = 0; x < RW_THUMB_W; x++, sx += step_x)
++            out[x] = row[sx >> 16] | 0xFF000000u;
+     }
+     s_have_live_thumb = 1;
+ }
 diff --git a/runner/src/snes_rewind.h b/runner/src/snes_rewind.h
 index 632b058..7ed2d24 100644
 --- a/runner/src/snes_rewind.h
