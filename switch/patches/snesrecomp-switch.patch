@@ -267,7 +267,7 @@ index d1f6893..65d426b 100644
  #include <pthread.h>
  #include <stdlib.h>
 diff --git a/runner/src/desktop/host_main.c b/runner/src/desktop/host_main.c
-index 397127b..d5b6759 100644
+index 397127b..2753aea 100644
 --- a/runner/src/desktop/host_main.c
 +++ b/runner/src/desktop/host_main.c
 @@ -21,6 +21,9 @@
@@ -332,7 +332,39 @@ index 397127b..d5b6759 100644
      snes_rewind_note_framebuffer((const uint32_t *)g_ppu->renderBuffer, width, g_snes_height);
    }
    snes_rewind_note_frame();
-@@ -1926,7 +1935,9 @@ static void RewindKeyDown(int key, int repeat) {
+@@ -1529,6 +1538,11 @@ static bool HandleDeviceEvent(const SDL_Event *event) {
+ static bool g_overlay_modal;
+ static void SetAudioPaused(bool paused);
+ static void ResetAudioTimeline(void);
++static void SdlRenderer_RecomputePresentRect(void);
++#if defined(__SWITCH__)
++static bool g_switch_in_background = false;
++static void SwitchServiceAppletHooks(void);
++#endif
+ 
+ /* Buttons still held when a panel closed, masked from the guest until each
+  * is released. The button that closed the panel must not also act in the
+@@ -1573,6 +1587,19 @@ static void PumpOverlayEvents(bool *running, void (*key_down)(int key, int repea
+     case SDL_KEYUP:
+       HandleInput(SNESRECOMP_SDL_EVENT_KEY(event), SNESRECOMP_SDL_EVENT_MOD(event), false);
+       break;
++#if SNESRECOMP_SDL3
++    case SDL_EVENT_WINDOW_RESIZED:
++    case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
++      SdlRenderer_RecomputePresentRect();
++      break;
++#else
++    case SDL_WINDOWEVENT:
++      if (event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
++          event.window.event == SDL_WINDOWEVENT_RESIZED) {
++        SdlRenderer_RecomputePresentRect();
++      }
++      break;
++#endif
+     default:
+       break;
+     }
+@@ -1926,7 +1953,9 @@ static void RewindKeyDown(int key, int repeat) {
   * ports: Left/Right scrub (hold to keep scrubbing), Enter or Space commits,
   * Escape cancels, and the pad mirrors them. */
  static void RunRewindLoop(bool *running) {
@@ -343,7 +375,30 @@ index 397127b..d5b6759 100644
    uint32 held_dir = 0;
    uint32 held_since = 0, last_repeat = 0;
    unsigned frames = 0;
-@@ -1992,9 +2003,20 @@ static _Thread_local unsigned g_apu_lock_depth;
+@@ -1935,7 +1964,22 @@ static void RunRewindLoop(bool *running) {
+   g_overlay_modal = true;
+   SetAudioPaused(true);
+   while (snes_rewind_is_open() && *running) {
++#if defined(__SWITCH__)
++    if (!appletMainLoop()) {
++      *running = false;
++      snes_rewind_close();
++      break;
++    }
++    SwitchServiceAppletHooks();
++#endif
+     PumpOverlayEvents(running, &RewindKeyDown);
++#if defined(__SWITCH__)
++    SwitchServiceAppletHooks();
++    if (g_switch_in_background) {
++      SDL_Delay(50);
++      continue;
++    }
++#endif
+     if (!*running)
+       snes_rewind_close();
+     OverlaySelftestPadTick(frames);
+@@ -1992,9 +2036,20 @@ static _Thread_local unsigned g_apu_lock_depth;
  static _Thread_local bool g_audio_consumer_stalled;
  static _Thread_local uint64_t g_audio_stalled_callback;
  static uint64_t g_audio_callback_count;  /* protected by g_audio_mutex */
@@ -366,7 +421,7 @@ index 397127b..d5b6759 100644
  #if SNESRECOMP_SDL3
  /* SDL3 replaced the pull callback with an SDL_AudioStream the app pushes into,
   * so the mixer needs a scratch buffer sized to whatever the stream asks for. */
-@@ -2033,6 +2055,7 @@ void RtlApuUnlock(void) {
+@@ -2033,6 +2088,7 @@ void RtlApuUnlock(void) {
       * Let the device drain it before the bounded ring overflows. Always
       * release the mutex while waiting, and stop waiting if the device stalls. */
      double limit = MonotonicSeconds() + 0.25;
@@ -374,7 +429,7 @@ index 397127b..d5b6759 100644
      while (dsp_available(g_snes->apu->dsp) > HOST_AUDIO_HIGH_WATER) {
        SDL_UnlockMutex(g_audio_mutex);
        SDL_Delay(1);
-@@ -2046,6 +2069,7 @@ void RtlApuUnlock(void) {
+@@ -2046,6 +2102,7 @@ void RtlApuUnlock(void) {
          break;
        }
      }
@@ -382,7 +437,7 @@ index 397127b..d5b6759 100644
    }
    SDL_UnlockMutex(g_audio_mutex);
  }
-@@ -2139,8 +2163,426 @@ static void SetAudioPaused(bool paused) {
+@@ -2139,8 +2196,434 @@ static void SetAudioPaused(bool paused) {
  
  static SDL_Renderer *g_renderer;
  static SDL_Texture *g_texture;
@@ -773,8 +828,16 @@ index 397127b..d5b6759 100644
 +      *exit_reason = "the system asked the application to exit";
 +      break;
 +    }
++    SwitchServiceAppletHooks();
 +#endif
 +    PumpOverlayEvents(running, &CustomOverlayKeyDown);
++#if defined(__SWITCH__)
++    SwitchServiceAppletHooks();
++    if (g_switch_in_background) {
++      SDL_Delay(50);
++      continue;
++    }
++#endif
 +    if (!*running && g_game->overlay_close)
 +      g_game->overlay_close();
 +    if (g_game->overlay_update)
@@ -809,7 +872,7 @@ index 397127b..d5b6759 100644
  
  static bool SdlRenderer_Init(SDL_Window *window) {
    (void)window;
-@@ -2178,10 +2620,19 @@ static bool SdlRenderer_Init(SDL_Window *window) {
+@@ -2178,10 +2661,19 @@ static bool SdlRenderer_Init(SDL_Window *window) {
    /* SDL3 sets filtering per-texture rather than through the global
     * SDL_HINT_RENDER_SCALE_QUALITY hint, so this must follow texture creation. */
    snesrecomp_sdl_set_texture_linear(g_texture, g_config.linear_filtering);
@@ -829,7 +892,7 @@ index 397127b..d5b6759 100644
    SDL_DestroyTexture(g_texture);
    SDL_DestroyRenderer(g_renderer);
  }
-@@ -2211,7 +2662,7 @@ static void SdlRenderer_BeginDraw(int width, int height, uint8 **pixels, int *pi
+@@ -2211,7 +2703,7 @@ static void SdlRenderer_BeginDraw(int width, int height, uint8 **pixels, int *pi
    SnesDisplayViewport viewport;
    SnesDisplayAspect_ComputeViewport(width, height, output_width, output_height,
                                      SnesDisplayAspect_Clamp(g_config.display_aspect),
@@ -838,7 +901,7 @@ index 397127b..d5b6759 100644
    if (g_game->compute_viewport)
      g_game->compute_viewport(width, height, output_width, output_height, &viewport);
    g_sdl_present_rect.x = viewport.x;
-@@ -2229,11 +2680,23 @@ static void SdlRenderer_BeginDraw(int width, int height, uint8 **pixels, int *pi
+@@ -2229,11 +2721,23 @@ static void SdlRenderer_BeginDraw(int width, int height, uint8 **pixels, int *pi
  }
  
  static void SdlRenderer_EndDraw(void) {
@@ -862,7 +925,7 @@ index 397127b..d5b6759 100644
    SDL_RenderPresent(g_renderer);
  }
  
-@@ -2450,6 +2913,128 @@ static int FindRomBesideExe(char *out, size_t cap) {
+@@ -2450,6 +2954,272 @@ static int FindRomBesideExe(char *out, size_t cap) {
    return 0;
  }
  
@@ -920,6 +983,150 @@ index 397127b..d5b6759 100644
 +#endif
 +
 +#if defined(__SWITCH__)
++/* Switch applet lifecycle (HOME button, Sleep/Wake, Dock/Undock):
++ * - On focus loss / sleep / exit request: pause audio immediately and flush
++ *   battery SRAM atomically so powering off from HOME never loses inn saves.
++ * - On focus regain / resume: reset audio & frame-pacing timelines and clear
++ *   any held controller bits so waking from sleep never crackles or sprints.
++ * - On operation mode change (dock/undock): dynamically resize the SDL window
++ *   between 1920x1080 (docked) and 1280x720 (handheld) and recompute the
++ *   present viewport for gameplay, scanlines, integer scaling, and overlays. */
++static AppletHookCookie g_switch_applet_cookie;
++static bool g_switch_applet_hooked = false;
++static volatile int g_switch_resume_pending = 0;
++static volatile int g_switch_opmode_pending = 0;
++static int g_switch_last_w = 0;
++static int g_switch_last_h = 0;
++
++static void SwitchOnSuspend(const char *reason) {
++  if (g_switch_in_background)
++    return;
++  g_switch_in_background = true;
++  SetAudioPaused(true);
++  int sram_ok = 1;
++  if (!g_netplay_session)
++    sram_ok = RtlTryWriteSram();
++  host_report_breadcrumb("switch: suspend (%s) - audio paused, SRAM %s",
++                         reason ? reason : "focus",
++                         g_netplay_session ? "skipped (netplay)" :
++                         (sram_ok ? "flushed" : "flush FAILED"));
++}
++
++static void SwitchApplyOperationMode(bool force_log) {
++  if (!g_window)
++    return;
++  AppletOperationMode mode = appletGetOperationMode();
++  int target_w = (mode == AppletOperationMode_Console) ? 1920 : 1280;
++  int target_h = (mode == AppletOperationMode_Console) ? 1080 : 720;
++  bool changed = (target_w != g_switch_last_w || target_h != g_switch_last_h);
++  int cur_w = 0, cur_h = 0;
++  SDL_GetWindowSize(g_window, &cur_w, &cur_h);
++  if (cur_w != target_w || cur_h != target_h) {
++    SDL_SetWindowSize(g_window, target_w, target_h);
++    changed = true;
++  }
++  if (changed || force_log) {
++    g_switch_last_w = target_w;
++    g_switch_last_h = target_h;
++    SdlRenderer_RecomputePresentRect();
++    int out_w = 0, out_h = 0;
++    SdlRenderer_GetOutputSize(&out_w, &out_h);
++    host_report_breadcrumb("switch: opmode %s -> %s (window=%dx%d renderer=%dx%d)",
++                           force_log ? "init" : "changed",
++                           mode == AppletOperationMode_Console ? "docked" : "handheld",
++                           target_w, target_h, out_w, out_h);
++  }
++}
++
++static void SwitchAppletHook(AppletHookType hook, void *param) {
++  (void)param;
++  switch (hook) {
++  case AppletHookType_OnFocusState: {
++    AppletFocusState st = appletGetFocusState();
++    if (st == AppletFocusState_InFocus) {
++      g_switch_in_background = false;
++      g_switch_resume_pending = 1;
++    } else {
++      SwitchOnSuspend(st == AppletFocusState_Background ? "HOME/sleep" : "out-of-focus");
++    }
++    break;
++  }
++  case AppletHookType_OnResume:
++    g_switch_in_background = false;
++    g_switch_resume_pending = 1;
++    break;
++  case AppletHookType_OnOperationMode:
++    g_switch_opmode_pending = 1;
++    break;
++  case AppletHookType_OnExitRequest:
++    SwitchOnSuspend("exit-request");
++    break;
++  default:
++    break;
++  }
++}
++
++static void SwitchAppletHooksInit(void) {
++  if (g_switch_applet_hooked)
++    return;
++  if (appletGetAppletType() == AppletType_Application) {
++    /* Use NoSuspend so Horizon delivers AppletMessage_FocusStateChanged
++     * (Background -> InFocus) immediately on HOME/Sleep instead of freezing
++     * us silently mid-frame; SwitchAppletHook pauses audio, flushes SRAM
++     * atomically, and idles the main loop cleanly until focus returns. */
++    Result rc = appletSetFocusHandlingMode(AppletFocusHandlingMode_NoSuspend);
++    host_report_breadcrumb("switch: focus mode NoSuspend rc=0x%x", (unsigned)rc);
++  } else {
++    host_report_breadcrumb("switch: applet type=%d (OnResume + gap fallback active)",
++                           (int)appletGetAppletType());
++  }
++  appletHook(&g_switch_applet_cookie, SwitchAppletHook, NULL);
++  g_switch_applet_hooked = true;
++}
++
++static void SwitchAppletHooksShutdown(void) {
++  if (!g_switch_applet_hooked)
++    return;
++  appletUnhook(&g_switch_applet_cookie);
++  g_switch_applet_hooked = false;
++}
++
++static void SwitchServiceAppletHooks(void) {
++  static double s_last_tick_ts = 0.0;
++  double now = MonotonicSeconds();
++  /* Fallback for Applet mode or hardware sleep that freezes the CPU without
++   * delivering FocusStateChanged: any unexpected >0.5s gap resets timelines. */
++  if (s_last_tick_ts > 0.0 && (now - s_last_tick_ts) > 0.5 &&
++      !g_switch_in_background && !g_overlay_modal && !g_paused) {
++    g_switch_resume_pending = 1;
++  }
++  s_last_tick_ts = now;
++
++  if (g_switch_opmode_pending) {
++    g_switch_opmode_pending = 0;
++    SwitchApplyOperationMode(false);
++  }
++  if (g_switch_resume_pending) {
++    g_switch_resume_pending = 0;
++    g_switch_in_background = false;
++    /* Re-check operation mode in case dock state changed while asleep. */
++    SwitchApplyOperationMode(false);
++    g_input_state = 0;
++    g_pad_buttons = 0;
++    g_gamepad[0].axis_buttons = 0;
++    g_gamepad[0].modifiers = 0;
++    g_gamepad[1].axis_buttons = 0;
++    g_gamepad[1].modifiers = 0;
++    g_host_last_present_ts = 0.0;
++    g_reset_clock = true;
++    g_turbo_next_sim = 0.0;
++    ResetAudioTimeline();
++    SetAudioPaused(g_paused || g_overlay_modal);
++    s_last_tick_ts = MonotonicSeconds();
++    host_report_breadcrumb("switch: resumed - audio timeline & clock reset");
++  }
++}
++
 +/* A [perf] line every 600 frames (~10 s): there is no profiler or terminal on
 + * the console, so the log is how a slowdown is diagnosed. Stage times are
 + * means per simulated frame. "dropped" counts panel refreshes that passed
@@ -991,7 +1198,7 @@ index 397127b..d5b6759 100644
  /* ── main ─────────────────────────────────────────────────────────────────── */
  
  /* ── The launcher, before boot and mid-game ──────────────────────────────── */
-@@ -2604,10 +3189,16 @@ static void LauncherSeed(RecompLauncherCSettings *ls, RecompLauncherCGameInfo *g
+@@ -2604,10 +3374,16 @@ static void LauncherSeed(RecompLauncherCSettings *ls, RecompLauncherCGameInfo *g
     * row that does nothing is worse than no row. */
  #if defined(SNESRECOMP_HOST_HAS_BLEND)
    gi->has_frame_blend  = 1;
@@ -1009,7 +1216,7 @@ index 397127b..d5b6759 100644
    if (game->aspect_labels && game->num_aspect_labels > 0) {
      /* A port that rasterizes its own field owns the choices and the
       * meaning of the index; this host only carries them to the row. */
-@@ -2623,7 +3214,11 @@ static void LauncherSeed(RecompLauncherCSettings *ls, RecompLauncherCGameInfo *g
+@@ -2623,7 +3399,11 @@ static void LauncherSeed(RecompLauncherCSettings *ls, RecompLauncherCGameInfo *g
    gi->has_rewind_depth = game->rewind_settings ? 1 : 0;
    gi->has_run_ahead    = 1;   /* the runtime snapshots a machine in a frame */
    gi->has_vsync        = 1;
@@ -1021,7 +1228,7 @@ index 397127b..d5b6759 100644
    RendererEnumerate();
    gi->renderer_labels  = g_renderer_label_ptr;
    gi->num_renderers    = g_renderer_count;
-@@ -2740,7 +3335,7 @@ static void ApplyLiveSettings(const Config *before) {
+@@ -2740,7 +3520,7 @@ static void ApplyLiveSettings(const Config *before) {
        g_current_window_scale = IntMin(g_config.window_scale, kMaxWindowScale);
      ChangeWindowScale(0);
    }
@@ -1030,7 +1237,7 @@ index 397127b..d5b6759 100644
    snesrecomp_opengl_set_vsync(VSyncInterval());
  #endif
    if (g_renderer_funcs.Reconfigure) g_renderer_funcs.Reconfigure();
-@@ -2811,12 +3406,28 @@ static void RunInGameLauncher(bool *running, const char **exit_reason) {
+@@ -2811,12 +3591,28 @@ static void RunInGameLauncher(bool *running, const char **exit_reason) {
  #if !defined(RECOMP_LAUNCHER)
    (void)running; (void)exit_reason;
    host_report_breadcrumb("in-game launcher: this build has no launcher");
@@ -1060,7 +1267,7 @@ index 397127b..d5b6759 100644
    size_t mods_before_len = 0;
    uint8 *mods_before = g_mod_state_path[0]
        ? ReadWholeFile(g_mod_state_path, &mods_before_len) : NULL;
-@@ -2911,6 +3522,8 @@ static void RunInGameLauncher(bool *running, const char **exit_reason) {
+@@ -2911,6 +3707,8 @@ static void RunInGameLauncher(bool *running, const char **exit_reason) {
    }
    free(mods_before);
    g_overlay_modal = false;
@@ -1069,7 +1276,7 @@ index 397127b..d5b6759 100644
    ResetAudioTimeline();
    SetAudioPaused(g_paused);
    OverlayNoteClosed();
-@@ -2935,7 +3548,7 @@ int snesrecomp_desktop_main(const SnesDesktopHostGame *game, int argc, char **ar
+@@ -2935,7 +3733,7 @@ int snesrecomp_desktop_main(const SnesDesktopHostGame *game, int argc, char **ar
    g_simulation_hz = game->simulation_hz > 0 ? game->simulation_hz : SNES_HOST_NTSC_HZ;
    g_snes_width = game->frame_width > 0 ? game->frame_width : 256;
    g_snes_height = game->frame_height > 0 ? game->frame_height : 224;
@@ -1078,7 +1285,7 @@ index 397127b..d5b6759 100644
    snesrecomp_opengl_set_viewport(game->compute_viewport);
  #endif
    const char *build_version = game->build_version ? game->build_version : "dev";
-@@ -3168,7 +3781,8 @@ int snesrecomp_desktop_main(const SnesDesktopHostGame *game, int argc, char **ar
+@@ -3168,7 +3966,8 @@ int snesrecomp_desktop_main(const SnesDesktopHostGame *game, int argc, char **ar
          host_report_breadcrumb("launcher: opening GUI");
          RecompLauncherCSettings ls;
          RecompLauncherCGameInfo gi;
@@ -1088,7 +1295,7 @@ index 397127b..d5b6759 100644
  
          /* Open on the ROM the player already has, so a second launch is PLAY
           * rather than Change-ROM: an explicit argument first, then the copy
-@@ -3384,10 +3998,14 @@ int snesrecomp_desktop_main(const SnesDesktopHostGame *game, int argc, char **ar
+@@ -3384,10 +4183,14 @@ int snesrecomp_desktop_main(const SnesDesktopHostGame *game, int argc, char **ar
        g_current_window_scale * WindowBaseHeight();
  
    RendererApply(RendererChoice());
@@ -1104,30 +1311,37 @@ index 397127b..d5b6759 100644
      OpenGLRenderer_Create(&g_renderer_funcs);
    } else
  #endif
-@@ -3494,6 +4112,12 @@ error_reading:;
+@@ -3494,6 +4297,17 @@ error_reading:;
    }
  #endif
  
 +#if defined(__SWITCH__)
-+  /* One fixed full-screen layer; SDL scales it to 1080p when docked. */
-+  window_width = 1280;
-+  window_height = 720;
-+  g_win_flags |= SDL_WINDOW_FULLSCREEN;
++  /* Switch presents on the single full-screen nwindow layer. Keep
++   * SDL_WINDOW_RESIZABLE set and clear SDL_WINDOW_FULLSCREEN so SDL2's
++   * SWITCH_PumpEvents / SDL_SetWindowSize actually resizes nwindow and the
++   * EGL surface dynamically between 1920x1080 (docked) and 1280x720 (handheld). */
++  AppletOperationMode sw_opmode = appletGetOperationMode();
++  window_width = (sw_opmode == AppletOperationMode_Console) ? 1920 : 1280;
++  window_height = (sw_opmode == AppletOperationMode_Console) ? 1080 : 720;
++  g_win_flags &= ~(SDL_WINDOW_FULLSCREEN | SNESRECOMP_SDL_WINDOW_FULLSCREEN_DESKTOP);
++  g_win_flags |= SDL_WINDOW_RESIZABLE;
 +#endif
    /* SDL3 dropped the x/y arguments from SDL_CreateWindow. */
    SDL_Window *window = snesrecomp_sdl_create_window(
        g_window_title, window_width, window_height, g_win_flags);
-@@ -3515,6 +4139,9 @@ error_reading:;
+@@ -3515,6 +4329,11 @@ error_reading:;
    host_report_breadcrumb("renderer initialized: %s",
        g_config.output_method == kOutputMethod_OpenGL ? "opengl" :
        g_config.output_method == kOutputMethod_SDLSoftware ? "sdl-software" : "sdl");
 +#if defined(__SWITCH__)
 +  SwitchVsyncConfigure();
++  SwitchApplyOperationMode(true);
++  SwitchAppletHooksInit();
 +#endif
  
    g_audio_mutex = SDL_CreateMutex();
    if (!g_audio_mutex) Die("No mutex");
-@@ -3577,18 +4204,36 @@ error_reading:;
+@@ -3577,18 +4396,36 @@ error_reading:;
      /* The SPC's native rate is 32040 Hz (1.024 MHz / 32), not 32000. The
       * consumer converts onto the device rate and cannot infer it. */
      RtlSetAudioOutputRate(have.freq);
@@ -1166,7 +1380,7 @@ index 397127b..d5b6759 100644
    } else {
      host_report_breadcrumb("audio disabled in config");
    }
-@@ -3644,6 +4289,9 @@ error_reading:;
+@@ -3644,6 +4481,9 @@ error_reading:;
    if (frame_timing_path) g_frame_timings = calloc(kFrameTimingCapacity, sizeof(*g_frame_timings));
    bool profile_requested = g_frame_timings ||
        (HostGetenv("HOST_PROFILE") && atoi(HostGetenv("HOST_PROFILE")) != 0);
@@ -1176,7 +1390,7 @@ index 397127b..d5b6759 100644
    unsigned profile_first = HostGetenv("HOST_PROFILE_START_FRAME")
        ? (unsigned)strtoul(HostGetenv("HOST_PROFILE_START_FRAME"), NULL, 10) : 1;
    if (!profile_first) profile_first = 1;
-@@ -3664,7 +4312,8 @@ error_reading:;
+@@ -3664,7 +4504,8 @@ error_reading:;
     * FPS readout up. */
    {
      const char *v = HostGetenv("OSD_FPS");
@@ -1186,7 +1400,7 @@ index 397127b..d5b6759 100644
    }
    g_state_generation = RtlStateGeneration();
  
-@@ -3689,6 +4338,14 @@ error_reading:;
+@@ -3689,10 +4530,62 @@ error_reading:;
      host_report_crash_test_tick();
  
      double event_profile_start = ProfileStart();
@@ -1197,11 +1411,74 @@ index 397127b..d5b6759 100644
 +      exit_reason = "the system asked the application to exit";
 +      break;
 +    }
++    SwitchServiceAppletHooks();
 +#endif
      while (SDL_PollEvent(&event)) {
        if (HandleDeviceEvent(&event))
          continue;
-@@ -3885,9 +4542,24 @@ error_reading:;
+       switch (event.type) {
++#if SNESRECOMP_SDL3
++      case SDL_EVENT_WINDOW_RESIZED:
++      case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
++        SdlRenderer_RecomputePresentRect();
++        break;
++      case SDL_EVENT_WILL_ENTER_BACKGROUND:
++        SetAudioPaused(true);
++        if (!g_netplay_session) RtlTryWriteSram();
++        break;
++      case SDL_EVENT_DID_ENTER_FOREGROUND:
++        g_host_last_present_ts = 0.0;
++        g_reset_clock = true;
++        g_turbo_next_sim = 0.0;
++        ResetAudioTimeline();
++        SetAudioPaused(g_paused || g_overlay_modal);
++        break;
++#else
++      case SDL_WINDOWEVENT:
++        if (event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
++            event.window.event == SDL_WINDOWEVENT_RESIZED) {
++          SdlRenderer_RecomputePresentRect();
++        }
++        break;
++      case SDL_APP_WILLENTERBACKGROUND:
++#if defined(__SWITCH__)
++        SwitchOnSuspend("sdl-background");
++#else
++        SetAudioPaused(true);
++        if (!g_netplay_session) RtlTryWriteSram();
++#endif
++        break;
++      case SDL_APP_DIDENTERFOREGROUND:
++#if defined(__SWITCH__)
++        g_switch_resume_pending = 1;
++#else
++        g_host_last_present_ts = 0.0;
++        g_reset_clock = true;
++        g_turbo_next_sim = 0.0;
++        ResetAudioTimeline();
++        SetAudioPaused(g_paused || g_overlay_modal);
++#endif
++        break;
++#endif
+       case SDL_MOUSEWHEEL:
+         if (SDL_GetModState() & KMOD_CTRL && event.wheel.y != 0)
+           ChangeWindowScale(event.wheel.y > 0 ? 1 : -1);
+@@ -3733,6 +4626,14 @@ error_reading:;
+     }
+     if (!running)
+       break;
++#if defined(__SWITCH__)
++    SwitchServiceAppletHooks();
++    if (g_switch_in_background) {
++      snes_host_clock_reset(&video_clock, MonotonicSeconds(), g_simulation_hz, presentation_hz);
++      SDL_Delay(50);
++      continue;
++    }
++#endif
+     OverlaySelftestPadMainTick(frameCtr);
+     /* SNESRECOMP_VOLUME_DEMO=<frame>: press VolumeDown once at that frame, so
+      * a headless screenshot can show the bar. */
+@@ -3885,9 +4786,24 @@ error_reading:;
      /* Pacing. A title that decouples presentation (presentation_hz hook)
       * gets re-presented between simulated frames from the captured field;
       * everyone else presents once per simulated frame. */
@@ -1226,7 +1503,7 @@ index 397127b..d5b6759 100644
      if (video_now >= next_display_check) {
        double hz = WantedPresentationHz(DisplayRefresh());
        if (hz <= 0) hz = g_simulation_hz;
-@@ -3901,7 +4573,11 @@ error_reading:;
+@@ -3901,7 +4817,11 @@ error_reading:;
        snes_host_clock_reset(&video_clock, video_now, g_simulation_hz, presentation_hz);
        g_reset_clock = false;
      }
@@ -1239,7 +1516,7 @@ index 397127b..d5b6759 100644
        if (snes_host_clock_presentation_due(&video_clock, MonotonicSeconds())) {
          if (paced_custom) {
            double presented_at = MonotonicSeconds();
-@@ -3956,7 +4632,19 @@ error_reading:;
+@@ -3956,7 +4876,19 @@ error_reading:;
  
      uint32 human = OverlayFilterGuestInput(
          snes_savestate_menu_filter_guest_input(OverlayNavInputs()));
@@ -1259,7 +1536,7 @@ index 397127b..d5b6759 100644
  
      /* Overlay self-test (SNESRECOMP_OVERLAY_SELFTEST=<frame>, off by default).
       * The overlays can only be driven by a human, so nothing automated ever
-@@ -3972,6 +4660,40 @@ error_reading:;
+@@ -3972,6 +4904,40 @@ error_reading:;
          selftest_frame = v ? strtol(v, NULL, 0) : -1;
        }
        if (selftest_frame >= 0 && (long)frameCtr == selftest_frame) {
@@ -1300,7 +1577,7 @@ index 397127b..d5b6759 100644
          fprintf(stderr, "[overlay_selftest] opening save-state browser at frame %ld\n",
                  selftest_frame);
          (void)snes_savestate_menu_poll_open(SNES_PAD_SELECT | SNES_PAD_R);
-@@ -4005,6 +4727,7 @@ error_reading:;
+@@ -4005,6 +4971,7 @@ error_reading:;
                    snes_savestate_menu_is_open() ? "STILL OPEN" : "ok");
            GameReset();
          }
@@ -1308,7 +1585,7 @@ index 397127b..d5b6759 100644
        }
      }
  
-@@ -4048,18 +4771,29 @@ error_reading:;
+@@ -4048,18 +5015,29 @@ error_reading:;
        }
      }
      g_rewind_hotkey = 0;
@@ -1349,7 +1626,7 @@ index 397127b..d5b6759 100644
      }
      if (g_paused) continue;
      /* The script ticks HERE, after every path that can leave this iteration
-@@ -4121,8 +4855,17 @@ error_reading:;
+@@ -4121,8 +5099,17 @@ error_reading:;
        host_report_breadcrumb("first frame simulated");
      else if (frameCtr % 3600 == 0)   /* ~once a minute at 60 fps */
        host_report_breadcrumb("heartbeat: frame=%u", frameCtr);
@@ -1369,7 +1646,7 @@ index 397127b..d5b6759 100644
  
      profile_start = ProfileStart();
      /* Run-ahead already did this, from the speculated frame, before it
-@@ -4161,6 +4904,10 @@ error_reading:;
+@@ -4161,6 +5148,10 @@ error_reading:;
        running = false;
        exit_reason = "RUN_FRAMES reached";
      }
@@ -1380,7 +1657,17 @@ index 397127b..d5b6759 100644
    }
  
    const double run_end = MonotonicSeconds();
-@@ -4310,7 +5057,9 @@ static void HandleCommand(uint32 j, bool pressed) {
+@@ -4233,6 +5224,9 @@ error_reading:;
+ #endif
+ 
+   if (game->on_shutdown) game->on_shutdown();
++#if defined(__SWITCH__)
++  SwitchAppletHooksShutdown();
++#endif
+ 
+   // clean sdl
+   SetAudioPaused(true);
+@@ -4310,7 +5304,9 @@ static void HandleCommand(uint32 j, bool pressed) {
    if (g_netplay_session) {
      switch (j) {
      case kKeys_SaveStateMenu:
@@ -1390,7 +1677,7 @@ index 397127b..d5b6759 100644
        return;
      case kKeys_Fullscreen: case kKeys_WindowBigger: case kKeys_WindowSmaller:
      case kKeys_DisplayPerf: case kKeys_Screenshot:
-@@ -4322,7 +5071,8 @@ static void HandleCommand(uint32 j, bool pressed) {
+@@ -4322,7 +5318,8 @@ static void HandleCommand(uint32 j, bool pressed) {
    }
  
    if (j == kKeys_Turbo) {
@@ -1400,7 +1687,7 @@ index 397127b..d5b6759 100644
      return;
    }
  
-@@ -4403,7 +5153,7 @@ static void RequestScreenshot(void) {
+@@ -4403,7 +5400,7 @@ static void RequestScreenshot(void) {
      return;
    s_last_screenshot_time = now;
  
