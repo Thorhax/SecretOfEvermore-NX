@@ -23,5 +23,10 @@
 /keybinds.ini
 /config.ini
 /input.ini
+/last_run_report.json
+/switch_logs/
+/switch/rig_secrets.env
+__pycache__/
+*.pyc
 
 .DS_Store

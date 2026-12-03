@@ -78,6 +78,9 @@ fi
 
 GEN_ARGS=(--rom "$ROM" --cfg-dir recomp --out-dir src/gen
           --funcs-h recomp/funcs.h --project-root "$ROOT")
+if [ -f "$ROOT/recomp/tier2_coverage.json" ]; then
+  GEN_ARGS+=(--profile-manifest "$ROOT/recomp/tier2_coverage.json")
+fi
 if [ "$CFG_ROOTS" -eq 1 ]; then GEN_ARGS+=(--cfg-roots); fi
 if [ "$VERIFY" -eq 1 ]; then GEN_ARGS+=("${VERIFY_ARGS[@]}"); fi
 

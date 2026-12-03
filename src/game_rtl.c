@@ -1,65 +1,87 @@
 /*
  * Secret of Evermore — per-game runtime glue.
- *
- * THIS FILE IS THE PORT. Everything else the scaffold produced is layout,
- * build wiring, and packaging; this is where the actual work happens.
- *
- * The framework does not, and cannot, drive an arbitrary SNES game on its
- * own. Two responsibilities always land on the game host:
- *
- *   1. Deciding what "one frame" means for THIS title, and returning from
- *      run_frame() at that boundary. A real ROM's reset vector never
- *      returns — it enters a main loop that waits on vblank — so somebody
- *      has to choose the yield point.
- *   2. Delivering NMI/IRQ at the hardware edge (see
- *      snesrecomp/docs/FRAME_MODEL_HOSTS.md).
- *
- * A new port starts on the framework's beam-aligned driver
- * (runner/src/beam_frame_driver.h): one frame is one PPU field, cut at the
- * beam's vblank edge; interrupts -- raster splits and a coprocessor's IRQ
- * line -- are taken where the beam latches them; parked time still runs the
- * beam, APU and coprocessors; and the field is rasterized from the raster
- * journal with real HDMA. It is the framework's, so a fix to it reaches this
- * port on a submodule pull.
- *
- * This file used to hold its own copy of a simpler driver: frames measured
- * from wherever the CPU last stopped, NMI delivered at an arbitrary beam
- * position, the field drawn with end-of-frame register state. A game that
- * uploads in vblank between INIDISP=$80 and $0F flickered black, and one
- * that chains raster splits fell apart. Replace these calls only for what
- * the driver does not do; MetalWarriorsSNESRecomp's src/mw_rtl.c and
- * GundamWingEndlessDuelSNESRecomp's src/game_rtl.c are developed examples of
- * title-specific drivers.
  */
 
 #include "game_rtl.h"
 
 #include "beam_frame_driver.h"
+#include "soe_cheats.h"
+#include "soe_widescreen.h"
+#include "common_cpu_infra.h"
+#include "common_rtl.h"
+#include "snes/interp_bridge.h"
+
+static void GameInitialize(void)
+{
+    /* Bounce exclusions (run via cycle-accurate byte interpreter):
+     * - $80:8507 (DisableIrqHandler) and $80:8523 (SetIrqHandler): toggle
+     *   $4200/$4207-$4209 under PHP/SEI/PLP; prevents mid-frame IRQ/OAM-DMA
+     *   skew (Stats "[R] OTHER PLAYER" & HUD portrait glitches).
+     * - $80:9040 and its direct AOT caller $80:96BB: sprite VRAM tile-slot
+     *   allocator whose AOT variant misallocates 16x16 OAM tiles (e.g. Lab &
+     *   Omnitopia intro sprites collapsing to tile $68 / doubled Boy head).
+     * - $8C:F121: character-switch / Select handler whose AOT variant corrupts
+     *   return state and vectors into BRK when pressing Select in gameplay. */
+    static const uint32_t kLleBounceExclusions[] = {
+        0x808507u,
+        0x808523u,
+        0x809040u,
+        0x8096BBu,
+        0x8CF121u,
+    };
+    interp_bridge_set_lle_bounce_exclusions(
+        kLleBounceExclusions,
+        sizeof(kLleBounceExclusions) / sizeof(kLleBounceExclusions[0]));
+}
 
 void GameRunOneFrame(void)
 {
+    SoeCheats_ApplyFrame(g_snes);
     snes_beam_frame_driver_run_frame();
 }
 
 void GameDrawPpuFrame(void)
 {
+    SoeWidescreen_ApplyPpu(g_ppu, g_snes);
     snes_beam_frame_driver_draw_ppu_frame();
 }
 
 void GameSessionReset(void)
 {
-    /* Rematch / soft-return: clear anything that must not survive a new
-     * session. recomp-ai-rules/NETPLAY.md §3 — sticky state that "has always
-     * been fine" is the usual desync culprit, because single-player never
-     * re-enters the boot path twice in one process. */
+    GameInitialize();
     snes_beam_frame_driver_reset();
+}
+
+static void GameStateSaveExtra(struct SaveLoadInfo *sli)
+{
+    RtlSaveExecutionState(sli);
+    snes_beam_frame_driver_save_state(sli);
+}
+
+static void GameStateLoadExtra(struct SaveLoadInfo *sli, uint32 version)
+{
+    (void)version;
+    if (RtlLoadExecutionState(sli)) {
+        snes_beam_frame_driver_load_state(sli);
+    }
+}
+
+static void GameOnStateLoaded(uint32 version)
+{
+    (void)version;
+    RtlApplyExecutionState();
+    GameInitialize();
 }
 
 const RtlGameInfo kGameInfo = {
     .title = "secretofevermore",
-    .initialize = NULL,
+    .initialize = &GameInitialize,
     .run_frame = &GameRunOneFrame,
     .draw_ppu_frame = &GameDrawPpuFrame,
     .save_name_prefix = "save",
+    .state_save_extra = &GameStateSaveExtra,
+    .state_load_extra = &GameStateLoadExtra,
+    .on_state_loaded = &GameOnStateLoaded,
+    .hardware_reset = &GameSessionReset,
     .session_reset = &GameSessionReset,
 };

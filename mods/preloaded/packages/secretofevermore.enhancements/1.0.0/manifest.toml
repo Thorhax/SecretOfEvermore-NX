@@ -1,0 +1,101 @@
+format_version = 1
+id = "secretofevermore.enhancements"
+version = "1.0.0"
+name = "Secret of Evermore Enhancements & Cheats"
+author = "Thorhax"
+description = "16:9 widescreen, quality of life enhancements, and verified WRAM cheats."
+license = "MIT"
+resolver = "declarative"
+save_compatibility = "shared"
+
+[[target]]
+game_id = "secretofevermore-usa"
+rom_sha256 = "17c864a76d498feb6479eee8e7d6807b951c66225033228622bb66754baab1db"
+
+[[feature]]
+id = "widescreen"
+name = "16:9 Widescreen"
+description = "Expands gameplay maps to 16:9 widescreen (384x224) with clean pillarboxes on menus and bounded rooms."
+group = "Display"
+default_enabled = true
+
+[[plugin]]
+feature = "widescreen"
+id = "soe.widescreen"
+
+[[feature]]
+id = "instant_charge"
+name = "Infinite Stamina (Attack & Sprint)"
+description = "Keeps Boy and Dog stamina gauges at 100% for instant full-power attacks and endless sprinting."
+group = "Gameplay"
+default_enabled = false
+
+[[plugin]]
+feature = "instant_charge"
+id = "soe.instant_charge"
+
+[[feature]]
+id = "fast_alchemy"
+name = "Fast Alchemy Leveling"
+description = "Keeps every Alchemy formula 1 point below level-up so each cast increases its level (up to Lv 9)."
+group = "Gameplay"
+default_enabled = false
+
+[[plugin]]
+feature = "fast_alchemy"
+id = "soe.fast_alchemy"
+
+[[feature]]
+id = "god_mode"
+name = "Full Health (God Mode)"
+description = "Continuously refills Boy and Dog HP to their current maximum."
+group = "Cheats"
+default_enabled = false
+
+[[plugin]]
+feature = "god_mode"
+id = "soe.god_mode"
+
+[[feature]]
+id = "alchemy_mastery"
+name = "99 Alchemy Ingredients"
+description = "Maintains 99 of all 22 Alchemy ingredients."
+group = "Cheats"
+default_enabled = false
+
+[[plugin]]
+feature = "alchemy_mastery"
+id = "soe.alchemy_mastery"
+
+[[feature]]
+id = "unlock_weapons_magic"
+name = "All Weapons & Spells"
+description = "Unlocks all 14 weapons and all 35 Alchemy formulas."
+group = "Cheats"
+default_enabled = false
+
+[[plugin]]
+feature = "unlock_weapons_magic"
+id = "soe.unlock_weapons_magic"
+
+[[feature]]
+id = "max_currency"
+name = "Infinite Currency"
+description = "Grants 999,999 Talons, Jewels, Gold Coins, and Credits."
+group = "Cheats"
+default_enabled = false
+
+[[plugin]]
+feature = "max_currency"
+id = "soe.max_currency"
+
+[[feature]]
+id = "quick_level_up"
+name = "Quick Level Up"
+description = "Keeps Boy and Dog 1 XP below the next level so each defeated enemy triggers a level-up."
+group = "Gameplay"
+default_enabled = false
+
+[[plugin]]
+feature = "quick_level_up"
+id = "soe.quick_level_up"

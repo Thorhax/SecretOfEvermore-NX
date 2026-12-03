@@ -1,0 +1,54 @@
+format_version = 1
+
+[[package]]
+id = "secretofevermore.enhancements"
+version = "1.0.0"
+
+[[package]]
+id = "snesrecomp.diagnostics.coverage"
+version = "1.0.0"
+
+[[feature]]
+package_id = "secretofevermore.enhancements"
+id = "alchemy_mastery"
+enabled = false
+
+[[feature]]
+package_id = "secretofevermore.enhancements"
+id = "fast_alchemy"
+enabled = false
+
+[[feature]]
+package_id = "secretofevermore.enhancements"
+id = "god_mode"
+enabled = false
+
+[[feature]]
+package_id = "secretofevermore.enhancements"
+id = "instant_charge"
+enabled = false
+
+[[feature]]
+package_id = "secretofevermore.enhancements"
+id = "max_currency"
+enabled = false
+
+[[feature]]
+package_id = "secretofevermore.enhancements"
+id = "quick_level_up"
+enabled = false
+
+[[feature]]
+package_id = "secretofevermore.enhancements"
+id = "unlock_weapons_magic"
+enabled = false
+
+[[feature]]
+package_id = "secretofevermore.enhancements"
+id = "widescreen"
+enabled = true
+
+[[feature]]
+package_id = "snesrecomp.diagnostics.coverage"
+id = "capture"
+enabled = false

@@ -35,13 +35,20 @@ endif()
 set(SNESRECOMP_ENABLE_MODS ON CACHE BOOL
     "Mod package loader + trusted plugins (required for every title)" FORCE)
 include(${SNESRECOMP_ROOT}/runner/runner.cmake)
+if(NINTENDO_SWITCH)
+    include(${CMAKE_CURRENT_SOURCE_DIR}/switch/switch.cmake)
+endif()
 
 add_executable(SecretOfEvermoreSNESRecomp
     ${SNESRECOMP_RUNNER_SOURCES}
     src/main.c
     src/host_contract.c
     src/game_rtl.c
-    src/gen_stubs.c
+    src/soe_cheats.c
+    src/soe_widescreen.c
+    src/soe_quick_menu.cpp
+    src/soe_mod_plugin.c
+    src/gen_stubs.c src/netplay_off.c
 )
 
 # ROM identity. rom_identity.txt is the one place the digests live: the build
@@ -115,6 +122,10 @@ if(NOT EXISTS "${RECOMP_UI_ROOT}/recomp_ui.cmake")
         "Run: git submodule update --init --recursive recomp-ui")
 endif()
 include(${RECOMP_UI_ROOT}/recomp_ui.cmake)
+if(NINTENDO_SWITCH)
+    soe_switch_target(SecretOfEvermoreSNESRecomp)
+    return()
+endif()
 # BOXART stages launcher_assets/img/boxart.tga beside the exe; the launcher
 # shows assets/img/boxart.tga by default. EXISTS-guarded in recomp_ui.cmake,
 # so this configures cleanly before any art is fetched.
