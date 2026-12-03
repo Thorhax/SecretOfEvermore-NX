@@ -3,6 +3,10 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "common_cpu_infra.h"
+#include "common_rtl.h"
+#include "snes/cart.h"
+#include "snes/interp_bridge.h"
 #include "snes/ppu.h"
 #include "snes/snes.h"
 #include "widescreen.h"
@@ -51,6 +55,23 @@ void SoeWidescreen_PrepareFrame(int dw, int dh, int *w, int *h) {
 
 static inline uint16_t soe_wram_u16(const uint8_t *ram, uint32_t addr) {
     return (uint16_t)ram[addr] | ((uint16_t)ram[addr + 1] << 8);
+}
+
+static inline uint8_t soe_read_far8(const Snes *snes, uint8_t bank, uint16_t addr) {
+    if (!snes) return 0;
+    if (bank == 0x7Eu) return snes->ram[addr];
+    if (bank == 0x7Fu) return snes->ram[0x10000u + addr];
+    if (((bank < 0x40u) || (bank >= 0x80u && bank < 0xC0u)) && addr < 0x2000u)
+        return snes->ram[addr];
+    if (snes->cart) {
+        if (snes->cart->hiromFast && snes->cart->hiromBankPtr[bank])
+            return snes->cart->hiromBankPtr[bank][addr];
+        if (snes->cart->rom && snes->cart->romSize > 0) {
+            uint32_t off = (((uint32_t)(bank & 0x3Fu) << 16) | addr) % snes->cart->romSize;
+            return snes->cart->rom[off];
+        }
+    }
+    return 0;
 }
 
 static bool SoeWidescreen_IsGameplay(Ppu *ppu, Snes *snes) {
@@ -183,6 +204,209 @@ static bool SoeWidescreen_IsHudPortraitOam(const Ppu *ppu, uint8_t slot, bool is
     return is_right ? (x >= 200u) : (x <= 48u);
 }
 
+static bool SoeWidescreen_ComputeMargins(const Ppu *ppu, const Snes *snes,
+                                         int *out_left, int *out_right,
+                                         uint16_t *out_map_w,
+                                         uint16_t *out_cam_x,
+                                         uint16_t *out_cam_y) {
+    *out_left = 0;
+    *out_right = 0;
+    if (!g_soe_widescreen.enabled || g_soe_widescreen.aspect != SOE_ASPECT_16_9)
+        return false;
+    if (!SoeWidescreen_IsGameplay((Ppu *)ppu, (Snes *)snes))
+        return false;
+
+    uint16_t extra = (uint16_t)g_soe_widescreen.extra_width;
+    bool tilemap_512 = ((ppu->bgmode & 0x20) != 0) || ((ppu->bgXsc[1] & 1) != 0);
+    uint16_t map_w = soe_wram_u16(snes->ram, 0x08F2);
+    uint16_t max_cam_x = soe_wram_u16(snes->ram, 0x08F6);
+    uint16_t cam_x = soe_wram_u16(snes->ram, 0x0059);
+    uint16_t cam_y = soe_wram_u16(snes->ram, 0x005B);
+
+    if (!tilemap_512 || map_w <= 256 || max_cam_x == 0 || map_w > 8192)
+        return false;
+
+    int left = (int)cam_x;
+    if (left > (int)extra) left = (int)extra;
+    if (left < 0) left = 0;
+
+    int right = (cam_x <= max_cam_x) ? (int)(max_cam_x - cam_x) : 0;
+    if (right > (int)extra) right = (int)extra;
+    if (right < 0) right = 0;
+
+    if (left == 0 && right == 0)
+        return false;
+
+    *out_left = left;
+    *out_right = right;
+    if (out_map_w) *out_map_w = map_w;
+    if (out_cam_x) *out_cam_x = cam_x;
+    if (out_cam_y) *out_cam_y = cam_y;
+    return true;
+}
+
+/* ── Widescreen Sprite Extension ($80:9040 Pre/Post Hooks) ──────────────────
+ * Secret of Evermore's metasprite-to-OAM emitter ($80:9040) culls sprites
+ * outside the native 4:3 [0..255] X span (and only encodes negative high-OAM
+ * X bits, never +256..+319). The actor render-list builder ($8F:C773) already
+ * passes full 16-bit signed screen X ($02 = entity_x - cam_x) for every actor
+ * (Boy, Dog, enemies, NPCs, spells, projectiles).
+ *
+ * When a metasprite overlaps the active 16:9 margins ([-left..0) or
+ * [256..256+right)), we temporarily shift $02 into [16..240] before $80:9040
+ * runs so the unmodified 65816 routine emits every piece with exact VRAM tile
+ * allocation, priority, flips, and Y clipping. Immediately before $80:9040's
+ * RTL ($80:903F / $80:90F5 / $80:92F9), we unshift the newly emitted OAM
+ * entries back to their true 16:9 X coordinates and set high-OAM bit 8 for
+ * both left ([-left-size+1..-1]) and right ([256..255+right]) margins, which
+ * PpuDecodeOamX already decodes natively across the full 384px frame. */
+typedef struct SoeWsOamCtx {
+    bool     active;
+    uint16_t entry_s;
+    uint16_t dp;
+    int16_t  orig_x;
+    int16_t  shift;
+    uint16_t oam_start_bytes;
+    int      left_extra;
+    int      right_extra;
+} SoeWsOamCtx;
+
+static SoeWsOamCtx s_ws_oam_ctx;
+
+void SoeWidescreen_ResetOamHooks(void) {
+    s_ws_oam_ctx.active = false;
+}
+
+static void SoeWidescreen_OamPreHook(CpuState *cpu, uint32_t pc24) {
+    (void)pc24;
+    if (!cpu || !g_snes || !g_ppu) return;
+    if (s_ws_oam_ctx.active) return;
+
+    int left = 0, right = 0;
+    if (!SoeWidescreen_ComputeMargins(g_ppu, g_snes, &left, &right, NULL, NULL, NULL))
+        return;
+
+    uint16_t dp = cpu->D;
+    if (dp >= 0x1F00u) return;
+
+    uint8_t *ram = g_snes->ram;
+    int16_t orig_x = (int16_t)soe_wram_u16(ram, dp + 0x02u);
+    uint16_t ms_addr = soe_wram_u16(ram, dp + 0x26u);
+    uint8_t  ms_bank = ram[dp + 0x28u];
+
+    uint8_t num_pieces = soe_read_far8(g_snes, ms_bank, ms_addr);
+    if (num_pieces == 0) return;
+
+    int x0 = 0, x1 = 0;
+    if (num_pieces >= 3) {
+        int8_t  bb_xoff = (int8_t)soe_read_far8(g_snes, ms_bank, (uint16_t)(ms_addr + 2u));
+        uint8_t bb_w    = soe_read_far8(g_snes, ms_bank, (uint16_t)(ms_addr + 4u));
+        x0 = (int)orig_x + (int)bb_xoff;
+        x1 = x0 + (int)bb_w;
+    } else {
+        uint8_t off = soe_read_far8(g_snes, ms_bank, (uint16_t)(ms_addr + 1u));
+        int min_x = 32767, max_x = -32768;
+        for (uint8_t p = 0; p < num_pieces; ++p) {
+            uint8_t pflags = soe_read_far8(g_snes, ms_bank, (uint16_t)(ms_addr + off));
+            int8_t  pxoff  = (int8_t)soe_read_far8(g_snes, ms_bank, (uint16_t)(ms_addr + off + 1u));
+            int     psize  = (pflags & 1u) ? 16 : 8;
+            int     px0    = (int)orig_x + (int)pxoff;
+            int     px1    = px0 + psize;
+            if (px0 < min_x) min_x = px0;
+            if (px1 > max_x) max_x = px1;
+            off = (uint8_t)(off + 5u);
+        }
+        x0 = min_x;
+        x1 = max_x;
+    }
+
+    /* Fast exit: fully inside native 4:3 [0..255] or completely outside 16:9. */
+    if (x0 >= 0 && x1 < 256) return;
+    if (x1 < -left || x0 >= 256 + right) return;
+
+    int shift = 0;
+    if (x0 < 0) {
+        shift = 16 - x0;
+        if (x1 + shift > 240) {
+            shift = 240 - x1;
+            if (x0 + shift < 0)
+                shift = -x0;
+        }
+    } else if (x1 >= 256) {
+        shift = 232 - x1;
+        if (x0 + shift < 16) {
+            shift = 16 - x0;
+            if (x1 + shift > 255)
+                shift = 255 - x1;
+        }
+    }
+    if (shift == 0) return;
+
+    s_ws_oam_ctx.active = true;
+    s_ws_oam_ctx.entry_s = cpu->S;
+    s_ws_oam_ctx.dp = dp;
+    s_ws_oam_ctx.orig_x = orig_x;
+    s_ws_oam_ctx.shift = (int16_t)shift;
+    s_ws_oam_ctx.oam_start_bytes = soe_wram_u16(ram, dp + 0xD3u);
+    s_ws_oam_ctx.left_extra = left;
+    s_ws_oam_ctx.right_extra = right;
+
+    uint16_t shifted = (uint16_t)(orig_x + shift);
+    ram[dp + 0x02u] = (uint8_t)(shifted & 0xFFu);
+    ram[dp + 0x03u] = (uint8_t)((shifted >> 8) & 0xFFu);
+}
+
+static void SoeWidescreen_OamPostHook(CpuState *cpu, uint32_t pc24) {
+    (void)pc24;
+    if (!s_ws_oam_ctx.active || !cpu || !g_snes) return;
+    if (cpu->S != s_ws_oam_ctx.entry_s) return;
+
+    SoeWsOamCtx ctx = s_ws_oam_ctx;
+    s_ws_oam_ctx.active = false;
+
+    uint8_t *ram = g_snes->ram;
+    /* Restore caller's original screen X in DP $02. */
+    ram[ctx.dp + 0x02u] = (uint8_t)((uint16_t)ctx.orig_x & 0xFFu);
+    ram[ctx.dp + 0x03u] = (uint8_t)(((uint16_t)ctx.orig_x >> 8) & 0xFFu);
+
+    uint16_t oam_end_bytes = soe_wram_u16(ram, ctx.dp + 0xD3u);
+    int start_slot = (int)(ctx.oam_start_bytes >> 2);
+    int end_slot   = (int)(oam_end_bytes >> 2);
+    if (start_slot < 0) start_slot = 0;
+    if (end_slot > 128) end_slot = 128;
+
+    for (int s = start_slot; s < end_slot; ++s) {
+        uint32_t lo_addr = 0xABDEu + (uint32_t)s * 4u;
+        uint32_t hi_addr = 0xADDEu + (uint32_t)(s >> 2);
+        uint8_t  bit_pos = (uint8_t)((s & 3) * 2);
+        uint8_t  hi_byte = ram[hi_addr];
+        int      hi_x    = (hi_byte >> bit_pos) & 1;
+        int      is_16   = (hi_byte >> (bit_pos + 1)) & 1;
+        int      sz      = is_16 ? 16 : 8;
+        int      emit_x  = (int)ram[lo_addr] - (hi_x ? 256 : 0);
+        int      true_x  = emit_x - (int)ctx.shift;
+
+        if (true_x >= -sz - ctx.left_extra + 1 && true_x < 256 + ctx.right_extra) {
+            ram[lo_addr] = (uint8_t)(true_x & 0xFF);
+            if (true_x < 0 || true_x >= 256)
+                ram[hi_addr] = (uint8_t)(hi_byte | (1u << bit_pos));
+            else
+                ram[hi_addr] = (uint8_t)(hi_byte & ~(1u << bit_pos));
+        } else {
+            /* Piece lies outside the active 16:9 frame; hide cleanly off-screen Y. */
+            ram[lo_addr + 1u] = 0xE0u;
+        }
+    }
+}
+
+void SoeWidescreen_InstallOamHooks(void) {
+    SoeWidescreen_ResetOamHooks();
+    interp_bridge_add_pre_opcode_hook(0x809040u, SoeWidescreen_OamPreHook);
+    interp_bridge_add_pre_opcode_hook(0x80903Fu, SoeWidescreen_OamPostHook);
+    interp_bridge_add_pre_opcode_hook(0x8090F5u, SoeWidescreen_OamPostHook);
+    interp_bridge_add_pre_opcode_hook(0x8092F9u, SoeWidescreen_OamPostHook);
+}
+
 void SoeWidescreen_ApplyPpu(Ppu *ppu, Snes *snes) {
     if (!ppu) return;
 
@@ -197,38 +421,11 @@ void SoeWidescreen_ApplyPpu(Ppu *ppu, Snes *snes) {
     }
 
     uint16_t extra = (uint16_t)g_soe_widescreen.extra_width;
+    int left = 0, right = 0;
+    uint16_t map_w = 0, cam_x = 0, cam_y = 0;
 
-    if (!SoeWidescreen_IsGameplay(ppu, snes)) {
-        PpuSetExtraSpaceCentered(ppu, extra);
-        return;
-    }
-
-    /* Secret of Evermore renders gameplay maps with 16x16 tiles on BG1/BG2
-     * (bgmode bit 5 = 0x20), so even a 32x32 tilemap (bgXsc[1] = 0x04) spans
-     * 512x512 pixels. Check whether the tilemap is >= 512px wide (either big
-     * tiles OR 64-tile width) AND the current map width ($7E:08F2) exceeds 256. */
-    bool tilemap_512 = ((ppu->bgmode & 0x20) != 0) || ((ppu->bgXsc[1] & 1) != 0);
-    uint16_t map_w = soe_wram_u16(snes->ram, 0x08F2);
-    uint16_t max_cam_x = soe_wram_u16(snes->ram, 0x08F6);
-    uint16_t cam_x = soe_wram_u16(snes->ram, 0x0059);
-    uint16_t cam_y = soe_wram_u16(snes->ram, 0x005B);
-
-    if (!tilemap_512 || map_w <= 256 || max_cam_x == 0 || map_w > 8192) {
-        PpuSetExtraSpaceCentered(ppu, extra);
-        return;
-    }
-
-    /* Clamp left and right margins to the authored map bounds so the camera
-     * never exposes wrapped tiles past the left or right edge of the room. */
-    int left = (int)cam_x;
-    if (left > (int)extra) left = (int)extra;
-    if (left < 0) left = 0;
-
-    int right = (cam_x <= max_cam_x) ? (int)(max_cam_x - cam_x) : 0;
-    if (right > (int)extra) right = (int)extra;
-    if (right < 0) right = 0;
-
-    if (left == 0 && right == 0) {
+    if (!SoeWidescreen_ComputeMargins(ppu, snes, &left, &right,
+                                      &map_w, &cam_x, &cam_y)) {
         PpuSetExtraSpaceCentered(ppu, extra);
         return;
     }

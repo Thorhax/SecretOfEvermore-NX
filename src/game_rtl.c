@@ -32,6 +32,7 @@ static void GameInitialize(void)
     interp_bridge_set_lle_bounce_exclusions(
         kLleBounceExclusions,
         sizeof(kLleBounceExclusions) / sizeof(kLleBounceExclusions[0]));
+    SoeWidescreen_InstallOamHooks();
 }
 
 void GameRunOneFrame(void)
@@ -49,6 +50,7 @@ void GameDrawPpuFrame(void)
 void GameSessionReset(void)
 {
     GameInitialize();
+    SoeWidescreen_ResetOamHooks();
     snes_beam_frame_driver_reset();
 }
 
