@@ -235,6 +235,21 @@ index 57fe6bc..85091e3 100644
      if (g_snes && g_snes->cart && g_snes->cart->type == CART_SUPERFX) {
          uint8 lo = cart_read(g_snes->cart, bank, addr);
          cpu->open_bus = lo;
+diff --git a/runner/src/cpu_state.h b/runner/src/cpu_state.h
+index f9b1e26..8b8f537 100644
+--- a/runner/src/cpu_state.h
++++ b/runner/src/cpu_state.h
+@@ -367,6 +367,10 @@ static inline void cpu_write_y_x(CpuState *cpu, uint16 v) {
+ static inline void cpu_p_to_mirrors(CpuState *cpu) {
+     cpu->m_flag  = (cpu->P & CPU_P_M) ? 1 : 0;
+     cpu->x_flag  = (cpu->P & CPU_P_X) ? 1 : 0;
++    if (cpu->x_flag) {
++        cpu->X &= 0xFFu;
++        cpu->Y &= 0xFFu;
++    }
+     cpu->_flag_C = (cpu->P & CPU_P_C) ? 1 : 0;
+     cpu->_flag_Z = (cpu->P & CPU_P_Z) ? 1 : 0;
+     cpu->_flag_I = (cpu->P & CPU_P_I) ? 1 : 0;
 diff --git a/runner/src/desktop/config.h b/runner/src/desktop/config.h
 index af56ff1..5f112b1 100644
 --- a/runner/src/desktop/config.h
