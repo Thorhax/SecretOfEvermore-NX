@@ -45,6 +45,7 @@ add_executable(SecretOfEvermoreSNESRecomp
     src/host_contract.c
     src/game_rtl.c
     src/soe_cheats.c
+    src/soe_qol.c
     src/soe_widescreen.c
     src/soe_quick_menu.cpp
     src/soe_mod_plugin.c

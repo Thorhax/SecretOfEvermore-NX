@@ -6,7 +6,7 @@
 
 set(SOE_SWITCH_APP_TITLE "Secret of Evermore Recompiled" CACHE STRING "NRO title")
 set(SOE_SWITCH_APP_AUTHOR "Thorhax" CACHE STRING "NRO author" FORCE)
-set(SOE_SWITCH_APP_VERSION "1.0.0" CACHE STRING "NRO version" FORCE)
+set(SOE_SWITCH_APP_VERSION "1.1.0" CACHE STRING "NRO version" FORCE)
 option(SOE_SWITCH_LAUNCHER "Include the Dear ImGui launcher (Mods, Controls, Settings)" ON)
 set(SOE_SWITCH_ICON "${CMAKE_CURRENT_LIST_DIR}/icon.jpg" CACHE FILEPATH "NRO icon (256x256 JPEG)")
 
@@ -55,7 +55,8 @@ function(soe_switch_target target)
         ${SNESRECOMP_RUNNER_ROOT}/src/widescreen.c
         src/game_rtl.c
         src/soe_widescreen.c
-        src/soe_cheats.c)
+        src/soe_cheats.c
+        src/soe_qol.c)
     set_source_files_properties(${_soe_hot_sources} PROPERTIES
         COMPILE_OPTIONS "-O3;-flto")
     file(GLOB _soe_gen_sources "${CMAKE_CURRENT_SOURCE_DIR}/src/gen/*.c")

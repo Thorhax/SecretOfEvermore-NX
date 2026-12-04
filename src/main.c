@@ -5,6 +5,7 @@
 #include "host_main.h"
 #include "game_rtl.h"
 #include "soe_cheats.h"
+#include "soe_qol.h"
 #include "soe_quick_menu.h"
 #include "soe_widescreen.h"
 #include "snesrecomp_rom_identity.h"  /* generated from rom_identity.txt */
@@ -24,7 +25,16 @@
 
 static void SoePrepareFrame(int dw, int dh, int *w, int *h)
 {
+    int host_ws = snesrecomp_desktop_get_widescreen();
+    if ((host_ws != 0) != g_soe_widescreen.enabled)
+        SoeWidescreen_SetEnabled(host_ws != 0);
     SoeWidescreen_PrepareFrame(dw, dh, w, h);
+}
+
+static uint32_t SoeFilterGuestInput(uint32_t pad)
+{
+    pad = SoeQuickMenu_FilterInput(pad);
+    return SoeQol_FilterInput(pad);
 }
 
 static const SnesDesktopHostGame kGameHost = {
@@ -37,7 +47,7 @@ static const SnesDesktopHostGame kGameHost = {
     .game_id                  = SNESRECOMP_ROM_GAME_ID,
     .build_version            = SNES_GAME_VERSION,
     .game_info                = &kGameInfo,
-    .num_players              = 1,
+    .num_players              = 2,
     .sram_path                = "saves/save.srm",
     .widescreen_supported     = 1,
     .native_widescreen        = 1,
@@ -53,10 +63,11 @@ static const SnesDesktopHostGame kGameHost = {
     .on_gl_destroy            = &SoeQuickMenu_OnGlDestroy,
     .on_gl_present            = &SoeQuickMenu_OnGlPresent,
     .overlay_poll_open        = &SoeQuickMenu_PollOpen,
-    .overlay_filter_input     = &SoeQuickMenu_FilterInput,
+    .overlay_filter_input     = &SoeFilterGuestInput,
     .overlay_update           = &SoeQuickMenu_Update,
     .overlay_is_open          = &SoeQuickMenu_IsOpen,
     .overlay_close            = &SoeQuickMenu_Close,
+    .overlay_pointer          = &SoeQuickMenu_HandlePointer,
 };
 
 #ifndef SOE_DESKTOP_ENTRY
@@ -69,6 +80,7 @@ static const SnesDesktopHostGame kGameHost = {
 int SOE_DESKTOP_ENTRY(int argc, char **argv)
 {
     SoeCheats_Init();
+    SoeQol_Init();
     SoeWidescreen_Init();
     return snesrecomp_desktop_main(&kGameHost, argc, argv);
 }

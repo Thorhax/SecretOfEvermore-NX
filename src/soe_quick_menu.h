@@ -22,6 +22,7 @@ void     SoeQuickMenu_OnGlPresent(void *sdl_window, void *gl_context, float fps)
 int      SoeQuickMenu_PollOpen(uint32_t human_pad, int hotkey_pressed);
 uint32_t SoeQuickMenu_FilterInput(uint32_t pad);
 void     SoeQuickMenu_Update(uint32_t pad, uint32_t now_ms, int key_down);
+void     SoeQuickMenu_HandlePointer(float x, float y, int pressed, int released);
 int      SoeQuickMenu_IsOpen(void);
 void     SoeQuickMenu_Close(void);
 

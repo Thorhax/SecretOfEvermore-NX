@@ -78,12 +78,26 @@ static bool SoeWidescreen_IsGameplay(Ppu *ppu, Snes *snes) {
     if (!snes || !snes->ram || !ppu) return false;
 
     /* Only widen SNES Mode 1 gameplay screens. Mode 4 (file select, naming
-     * screen, status/alchemy menus) and other non-Mode-1 screens must stay
-     * centered with clean pillarboxes. */
+     * screen, status/alchemy menus), Mode 7 (Podunk/Windwalker/Rocket flights),
+     * and other non-Mode-1 screens stay centered with clean pillarboxes. */
     if ((ppu->bgmode & 7) != 1) return false;
 
-    /* During forced blank transitions keep margins black/centered. */
-    if ((ppu->inidisp & 0x80) != 0) return false;
+    /* During forced blank or full fade-to-black transitions keep margins black. */
+    if ((ppu->inidisp & 0x80) != 0 || (ppu->inidisp & 0x0Fu) == 0) return false;
+
+    /* Keep mosaic warp / boss transition effects cleanly framed. */
+    if ((ppu->mosaic & 0xF0u) != 0 && (ppu->mosaic & 0x03u) != 0) return false;
+
+    /* Keep HDMA circle wipes, dark-cave torchlight spotlights, and partial
+     * boss-arena window clips cleanly framed so unmasked tiles never leak into
+     * the 16:9 side margins. */
+    if ((ppu->screenWindowed[0] & 0x03u) != 0) {
+        bool w1_partial = (ppu->window1left > 0 && ppu->window1left <= ppu->window1right &&
+                           ppu->window1right < 255);
+        bool w2_partial = (ppu->window2left > 0 && ppu->window2left <= ppu->window2right &&
+                           ppu->window2right < 255);
+        if (w1_partial || w2_partial) return false;
+    }
 
     /* World map BG2 must be mapped and active. */
     if (ppu->bgXsc[1] == 0) return false;
@@ -130,6 +144,22 @@ static void SoeWidescreen_PrestreamTiles(Ppu *ppu, Snes *snes,
         bg2_base + 1024u > 0x8000u)
         return;
 
+    /* Boss-arena & parallax guard: giant BG bosses (Thraxx, Megataur, Mungola,
+     * Aquagoth, Vigor, Carltron's Robot) animate BG1 with an independent scroll
+     * offset. Only pre-stream a BG layer whose scroll tracks the world camera
+     * (within +/-6px for screen shake), protecting boss VRAM tilemaps. */
+    int dx1 = (int)((ppu->hScroll[0] - cam_x) & 0x1FFu);
+    if (dx1 > 256) dx1 -= 512;
+    int dy1 = (int)((ppu->vScroll[0] - cam_y) & 0x1FFu);
+    if (dy1 > 256) dy1 -= 512;
+    int dx2 = (int)((ppu->hScroll[1] - cam_x) & 0x1FFu);
+    if (dx2 > 256) dx2 -= 512;
+    int dy2 = (int)((ppu->vScroll[1] - cam_y) & 0x1FFu);
+    if (dy2 > 256) dy2 -= 512;
+    bool write_bg1 = (dx1 >= -6 && dx1 <= 6 && dy1 >= -6 && dy1 <= 6);
+    bool write_bg2 = (dx2 >= -6 && dx2 <= 6 && dy2 >= -6 && dy2 <= 6);
+    if (!write_bg1 && !write_bg2) return;
+
     const uint8_t *ram7f = snes->ram + 0x10000;
     int tx_cam = (int)(cam_x >> 4);
     int ty_cam = (int)(cam_y >> 4);
@@ -149,8 +179,8 @@ static void SoeWidescreen_PrestreamTiles(Ppu *ppu, Snes *snes,
                 uint16_t rec_off = soe_wram_u16(ram7f, (row_off + (uint32_t)tx) * 2u);
                 if (rec_off <= 0xFFFCu) {
                     uint32_t vidx = vrow + (uint32_t)(tx & 31);
-                    ppu->vram[bg1_base + vidx] = soe_wram_u16(ram7f, rec_off);
-                    ppu->vram[bg2_base + vidx] = soe_wram_u16(ram7f, (uint32_t)rec_off + 2u);
+                    if (write_bg1) ppu->vram[bg1_base + vidx] = soe_wram_u16(ram7f, rec_off);
+                    if (write_bg2) ppu->vram[bg2_base + vidx] = soe_wram_u16(ram7f, (uint32_t)rec_off + 2u);
                 }
             }
         }
@@ -168,8 +198,8 @@ static void SoeWidescreen_PrestreamTiles(Ppu *ppu, Snes *snes,
                 uint16_t rec_off = soe_wram_u16(ram7f, (row_off + (uint32_t)tx) * 2u);
                 if (rec_off <= 0xFFFCu) {
                     uint32_t vidx = vrow + (uint32_t)(tx & 31);
-                    ppu->vram[bg1_base + vidx] = soe_wram_u16(ram7f, rec_off);
-                    ppu->vram[bg2_base + vidx] = soe_wram_u16(ram7f, (uint32_t)rec_off + 2u);
+                    if (write_bg1) ppu->vram[bg1_base + vidx] = soe_wram_u16(ram7f, rec_off);
+                    if (write_bg2) ppu->vram[bg2_base + vidx] = soe_wram_u16(ram7f, (uint32_t)rec_off + 2u);
                 }
             }
         }

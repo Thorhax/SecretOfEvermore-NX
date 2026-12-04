@@ -6,6 +6,7 @@
 
 #include "beam_frame_driver.h"
 #include "soe_cheats.h"
+#include "soe_qol.h"
 #include "soe_widescreen.h"
 #include "common_cpu_infra.h"
 #include "common_rtl.h"
@@ -17,11 +18,11 @@ static void GameInitialize(void)
      * - $80:8507 (DisableIrqHandler) and $80:8523 (SetIrqHandler): toggle
      *   $4200/$4207-$4209 under PHP/SEI/PLP; prevents mid-frame IRQ/OAM-DMA
      *   skew (Stats "[R] OTHER PLAYER" & HUD portrait glitches).
-     * - $80:9040 and its direct AOT caller $80:96BB: sprite VRAM tile-slot
-     *   allocator whose AOT variant misallocates 16x16 OAM tiles (e.g. Lab &
-     *   Omnitopia intro sprites collapsing to tile $68 / doubled Boy head).
-     * - $8C:F121: character-switch / Select handler whose AOT variant corrupts
-     *   return state and vectors into BRK when pressing Select in gameplay. */
+     * - $80:9040 and its direct AOT caller $80:96BB: kept in the interpreter so
+     *   SoeWidescreen's non-invasive pre/post OAM hooks extend all 16:9 sprites
+     *   across [-64..+319] without mutating ROM or generated AOT code.
+     * - $8C:F121: Select / input-history handler (0.1% cycles); kept in the
+     *   interpreter for bit-exact 0-byte AOT vs. LLE frame parity. */
     static const uint32_t kLleBounceExclusions[] = {
         0x808507u,
         0x808523u,
@@ -33,12 +34,15 @@ static void GameInitialize(void)
         kLleBounceExclusions,
         sizeof(kLleBounceExclusions) / sizeof(kLleBounceExclusions[0]));
     SoeWidescreen_InstallOamHooks();
+    SoeQol_InstallHooks();
 }
 
 void GameRunOneFrame(void)
 {
     SoeCheats_ApplyFrame(g_snes);
+    SoeQol_BeforeFrame(g_snes);
     snes_beam_frame_driver_run_frame();
+    SoeQol_AfterFrame(g_snes);
 }
 
 void GameDrawPpuFrame(void)
@@ -51,6 +55,7 @@ void GameSessionReset(void)
 {
     GameInitialize();
     SoeWidescreen_ResetOamHooks();
+    SoeQol_OnReset();
     snes_beam_frame_driver_reset();
 }
 
@@ -73,6 +78,7 @@ static void GameOnStateLoaded(uint32 version)
     (void)version;
     RtlApplyExecutionState();
     GameInitialize();
+    SoeQol_OnReset();
 }
 
 const RtlGameInfo kGameInfo = {

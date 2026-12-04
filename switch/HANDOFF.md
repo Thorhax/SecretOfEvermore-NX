@@ -1,15 +1,21 @@
-# Secret of Evermore (SNES) — Session Handoff (2026-12-04, `v1.0.0`)
+# Secret of Evermore (SNES) — Session Handoff (2026-12-04, `v1.1.0`)
 
 ## Current Status
-Everything is **built (`v1.0.0`), optimized for stock `1020 MHz` Switch clocks, verified bit-exact vs. Pure LLE across all four eras, soak-tested on real docked Nintendo Switch hardware (`192.168.1.203`), synced to `/switch/SecretOfEvermore/`, packaged, and tagged `v1.0.0`**.
+Everything is **built (`v1.1.0`), verified on desktop & real docked Nintendo Switch hardware (`192.168.1.203`) at stock `1020 MHz` clocks, synced to `/switch/SecretOfEvermore/`, packaged into a ROM-free zip, and committed**.
 
-- Desktop build: `build/SecretOfEvermoreSNESRecomp` (`1.0.0`, SDL3 `SDL_Renderer` + OpenGL 3.3 Quick Menu verified; `+65%` faster desktop benchmark `148.5 -> 245.1 fps`)
-- Switch NRO: `build-switch/SecretOfEvermore.nro` (`1.0.0`, `12.7 MB`, custom `256×256` baseline Thraxx `switch/icon.jpg` — synced & hardware-verified in Sphaira)
+- Desktop build: `build/SecretOfEvermoreSNESRecomp` (`1.1.0`, SDL3 `SDL_Renderer` + OpenGL 3.3 Quick Menu verified)
+- Switch NRO: `build-switch/SecretOfEvermore.nro` (`1.1.0`, `12.7 MB`, custom `256×256` baseline Thraxx `switch/icon.jpg` — synced & hardware-verified in Sphaira)
 - ROM-free Switch release zip: `dist/SecretOfEvermore-NX.zip` (audited: zero ROMs, saves, states, or credentials)
 - Release notes: `RELEASE_NOTES.md`
 - Submodule patches (in sync & reverse-apply verified):
   - `switch/patches/snesrecomp-switch.patch`
   - `switch/patches/recomp-ui-switch.patch`
+
+## What Was Added in `v1.1.0` (Hardware-Verified)
+1. **Gameplay & QoL (`src/soe_qol.{h,c}`)**: 2-Player Co-op (`P2 = Dog` via `$8F:D0A8`/`$8F:D05E` pre-opcode redirect into native `$8F:CECC`/`$8F:CD88`, P1+P2 Switch controllers auto-assigned), Auto-Sprint (`$7E:0B23`), Faster Weapon Charge (`Off`/`2x`/`Instant Max` via `$4EB7`/`$0A52`/`$0A54`), Quick-Cast Alchemy (`L+X`/`L+Y` + 1-tap menu cast across all 35 USA formulas `$C4:5D09`), and Compact Alchemy & Sniff-Spot HUD Widget (verified live on Switch showing `Alch: Energize Lv.0 (0%)` + Sniff Spot radar).
+2. **Handheld-Readable Quick Menu + Touchscreen (`src/soe_quick_menu.{h,cpp}`)**: `34px` `LatoLatin-Bold.ttf` typography (`Menu Text Size: Large / Normal`), `88% × 90%` scrollable panel, full touch/click hit-testing (`overlay_pointer`), `< Back` touch chip, and new `Audio & DSP` & `Gameplay & Controls` pages — visually verified on Switch hardware.
+3. **Switch-Native Polish (`host_main.{h,c}`, `mmx_config.c`, `config.h`)**: HD Rumble (`Off`/`Light`/`Strong` via `libnx` vibration devices & desktop SDL rumble), Auto-Save Slot `0` (`saves/save0.sav` + `save0.sav.thumb`, verified written on Return to Launcher) + confirmed Delete Slot, and independent Docked / Handheld Display Profiles (`[Docked Profile]` / `[Handheld Profile]`) auto-swapped in `SwitchApplyOperationMode()`.
+4. **Audio/DSP & Widescreen Audit (`dsp.{h,c}`, `soe_widescreen.c`, `interp_bridge.c`)**: `Master Volume`, `DSP Interpolation` (`SNES Gaussian`/`Linear`/`Cubic`), `Stereo Width` (`Mono`/`Narrow`/`Normal`/`Wide`), Boss-Arena BG1/BG2 scroll-lock prestream protection + fade/mosaic/HDMA-window guards, and O(1) 64-bit bloom-mask fast path for `s_pre_opcode_hooks`.
 
 ## Hardware-Verified Performance & Stability (Stock `1020 MHz` Clocks, Native Docked `1920×1080`)
 Verified on real docked Switch hardware at **stock un-overclocked `1020 MHz` CPU** across Launcher → Boot → Native `1080p` Quick Menu → Save-State Slot 1 (`16:9` Omnitopia) → Live `HOME`-button suspend/resume → Post-resume gameplay:

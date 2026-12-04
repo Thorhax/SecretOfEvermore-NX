@@ -7,28 +7,38 @@ A native desktop and Nintendo Switch recompilation of **Secret of Evermore** (US
 > this project, in the repository, or in any release package. The recompiled C is generated locally
 > from your own legally dumped ROM and is never committed.
 
-## Status (`v1.0.0`)
+## Status (`v1.1.0`)
 
-**Hardware-verified desktop & Nintendo Switch port** — locked `60.0 fps` on **stock un-overclocked `1020 MHz` Nintendo Switch clocks** (`dropped=0`, `audio_wait=0.00 ms`, `6.0+ ms/frame` VSync headroom), native `1920×1080` docked / `1280×720` handheld dynamic switching, full `16:9` widescreen with full-margin sprite extension and corner-anchored HUD, HOME/Sleep audio & SRAM safety, unified Quick Menu overlay, and bit-exact AOT vs. Pure LLE verification (`0` byte diff across VRAM, OAM, CGRAM, WRAM, and framebuffer) across all four eras (Prehistoria, Antiqua, Gothica, and Omnitopia).
+**Hardware-verified desktop & Nintendo Switch port** — locked `60.0 fps` on **stock un-overclocked `1020 MHz` Nintendo Switch clocks**, native `1920×1080` docked / `1280×720` handheld dynamic switching with independent display profiles, full `16:9` widescreen with boss-arena BG1 protection and full-margin sprite extension, **2-Player Co-op (Player 2 controls the Dog)**, Auto-Sprint, Faster Weapon Charge, Quick-Cast Alchemy shortcuts, Compact Alchemy & Sniff-Spot HUD Widget, HD Rumble, touchscreen Quick Menu UI with large handheld-readable text, Auto-Save Slot on Exit + Slot Management, Audio & DSP controls, HOME/Sleep SRAM safety, and bit-exact AOT vs. Pure LLE verification.
 
 ### Features
+- **Gameplay & Secret of Evermore Quality of Life (`src/soe_qol.{h,c}`)**:
+  - **2-Player Co-op (`P2 = Dog`)**: Toggleable live from the Quick Menu (`Gameplay & Controls`). Player 2 directly moves, sprints, attacks/charges, and sniffs with the Dog (or seamlessly swaps to Boy if Player 1 switches via `Select`), using the game's native `$8F:CECC` / `$8F:CD88` player-control routines with zero ROM mutation when disabled.
+  - **Auto-Sprint**: Automatically holds the game's configured Sprint button (`$7E:0B23`) while moving in active gameplay (hold the sprint button to walk slowly).
+  - **Faster Weapon Charge**: Choose `Off`, `2x Speed`, or `Instant Max` while charging weapons (`$7E:4EB7` / `$7E:0A52` / `$7E:0A54`).
+  - **Quick-Cast Alchemy Shortcuts**: Assign any equipped formula (`$7E:0AD2..$7E:0ADA`) to `L + X` (Slot 1) or `L + Y` (Slot 2), or cast directly from the Quick Menu using authentic ingredient checks, animations, and Alchemy XP.
+  - **Compact Alchemy & Sniff-Spot HUD Widget**: Optional top-right translucent pill showing Quick-Cast / equipped formula level & XP plus live Dog sniff-spot proximity and 8-way compass direction (`$7E:1453/$1455/$1459` + `$7F:0000` tile radar).
 - **AOT 65816 Recompilation & Stock-Clock Switch Optimizations**:
   - 669 ahead-of-time recompiled routines across 8 banks (`recomp/tier2_coverage.json`) with exact 65816 hardware semantics (`x_flag=1` X/Y high-byte zeroing on `SEP`/`PLP`/`RTI`, hardware `I=1`/`D=0`/`PB=0` interrupt entry).
-  - O(1) 256-entry HiROM bank pointer table, O(1) epoch-based interpreter ring invalidation, batched APU synchronization, 2 KB bitplane expand LUT + pre-multiplied `cgramRgb[256]`, tiled 8-pixel Mode 1 & Mode 4 PPU fast paths, and `-O3 -flto` on Switch hot paths.
-- **16:9 Widescreen (`384×224`) + Full-Margin Sprites + Corner-Anchored HUD**:
+  - O(1) 64-bit bloom-masked pre-opcode hook dispatch in `interp_bridge.c`, O(1) 256-entry HiROM bank pointer table, O(1) epoch-based interpreter ring invalidation, batched APU synchronization, 2 KB bitplane expand LUT + pre-multiplied `cgramRgb[256]`, tiled 8-pixel Mode 1 & Mode 4 PPU fast paths, and `-O3 -flto` on Switch hot paths.
+- **16:9 Widescreen (`384×224`) + Boss Arena / Mode 7 Audit + Full-Margin Sprites**:
   - Expands scrolling Mode 1 gameplay maps to `16:9` with off-screen BG1/BG2 tile pre-streaming (`$7F:0000`) clamped to each room's authored bounds (`$7E:08F2`/`$7E:08F6`).
+  - **Boss Arena & Mode 7 Hardening**: Per-layer scroll-lock verification protects giant BG1 boss VRAM tilemaps (Thraxx, Megataur, Mungola, Aquagoth, Vigor, Carltron's Robot), plus clean centering guards for Mode 4, Mode 7, fade-to-black (`inidisp`), mosaic warps, and HDMA circle-wipe / torchlight spotlight windows.
   - Non-invasive `$80:9040` pre/post OAM hooks extend Boy, Dog, enemies, NPCs, spells, and projectiles across the full `[-64..+319]` 16:9 span without 4:3 edge pop-out.
   - Corner-anchored Boy/Dog HUD portraits & gauges that automatically re-center for dialog boxes, ring menus, Mode 4 menus, and Mode 7 screens.
 - **Full Mode 4 PPU Support**: Optimized tiled Mode 4 renderer so File Select, Naming, Alchemy Setup, and in-game Stats screens render cleanly at full speed with widescreen enabled.
 - **Nintendo Switch Native Polish (`SecretOfEvermore.nro`)**:
-  - **Dynamic Native Resolution**: Renders at native `1920×1080` docked and `1280×720` handheld with automatic live dock/undock resizing via `AppletHookType_OnOperationMode`.
-  - **HOME / Sleep / Exit Safety**: Uses `AppletFocusHandlingMode_NoSuspend` + `appletHook` (`OnFocusState`, `OnResume`, `OnOperationMode`, `OnExitRequest`) to immediately pause audio, atomically flush battery SRAM (`save.srm`), idle cleanly in the background, and reset audio/pacing clocks on wake with zero stutter or audio glitches.
-  - **Built-In Launcher & UX**: Custom Thraxx `256×256` NRO icon, custom launcher boxart, SD card ROM browser, single-`A` instant `PLAY`/`RESUME`, enlarged audio cushion, and full Joy-Con / Pro Controller support.
+  - **Dynamic Native Resolution + Independent Docked / Handheld Display Profiles**: Renders at native `1920×1080` docked and `1280×720` handheld with automatic live dock/undock resizing via `AppletHookType_OnOperationMode`, automatically persisting and swapping separate Docked and Handheld display settings (`Widescreen`, `Aspect`, `Integer Scaling`, `Scanlines`, `Filtering`).
+  - **HD Rumble Feedback**: Tactile haptic feedback (`Off` / `Light` / `Strong`) via `libnx` vibration devices on Switch (and `SDL_GameControllerRumble` / `SDL_RumbleGamepad` on desktop) for taking damage, weapon swings, and charged releases.
+  - **Handheld Touchscreen UI & Large Readable Text**: Full finger-tap navigation in the in-game Quick Menu (row selection, `< Value >` cycling, `< Back` chip, tap-outside close) with `34px` bold typography (`Large` default / `Normal` toggle) sized for comfortable handheld readability at `1280×720`.
+  - **HOME / Sleep / Exit Safety**: Uses `AppletFocusHandlingMode_NoSuspend` + `appletHook` (`OnFocusState`, `OnResume`, `OnOperationMode`, `OnExitRequest`) to immediately pause audio, stop rumble, atomically flush battery SRAM (`save.srm`), idle cleanly in the background, and reset audio/pacing clocks on wake with zero stutter or audio glitches.
+  - **Built-In Launcher & UX**: Custom Thraxx `256×256` NRO icon, custom launcher boxart, SD card ROM browser, single-`A` instant `PLAY`/`RESUME`, enlarged audio cushion, and full Joy-Con / Pro Controller support (auto-assigns P1 & P2 controllers).
 - **In-Game Quick Menu Overlay (Switch + Desktop Parity)**: Native-resolution Dear ImGui overlay (`SDL_Renderer` on Switch SDL2 & desktop SDL3; OpenGL 3.3 on desktop) with zero per-frame overhead when closed:
-  - **Save States (Slots 1–10)** with live screenshot preview thumbnails (captured on save) and timestamps, plus **Rewind Filmstrip**
-  - **Display Options**: 16:9 Widescreen, Tile Pre-Streaming, Corner-Anchored HUD, Aspect Ratio (`4:3` / `8:7` / `1:1` / `Stretch`), **Integer Scaling**, **Scanlines** (`Off` / `Light` / `Medium` / `Strong`), Image Filtering (`Sharp` / `Smooth`), and **Show FPS**
-  - **Controls & Speed**: **Fast-Forward** toggle & hold (`ZR` / `Tab`, `2x` / `3x` / `Max`) with status badge, plus **Boy/Dog Swap Shortcut** (`ZL` / `L3` / `R3` mirroring SNES `Select` without triggering menu chords)
-  - **Cheats & Quality of Life** (all off by default, live WRAM toggles):
+  - **Save States (`Auto (Exit)` Slot 0 + Slots 1–10)** with live screenshot preview thumbnails, timestamps, **Delete Slot** with two-step confirmation, **Auto-Save on Exit** toggle, and **Rewind Filmstrip**
+  - **Display Options** (with live `[Handheld Profile]` / `[Docked Profile]` indicator on Switch): 16:9 Widescreen, Tile Pre-Streaming, Corner-Anchored HUD, Aspect Ratio (`4:3` / `8:7` / `1:1` / `Stretch`), **Integer Scaling**, **Scanlines** (`Off` / `Light` / `Medium` / `Strong`), Image Filtering (`Sharp` / `Smooth`), **Show FPS**, **Menu Text Size** (`Large` / `Normal`), and **Alchemy & Sniff HUD Widget**
+  - **Audio & DSP**: **Master Volume** (`0–100%`), **DSP Interpolation** (`SNES Gaussian` / `Linear` / `Cubic`), and **Stereo Width** (`Mono` / `Narrow` / `Normal` / `Wide`)
+  - **Gameplay & Controls**: **2-Player Co-op (`P2 = Dog`)**, **HD Rumble**, **Auto-Sprint**, **Faster Weapon Charge**, **Quick-Cast 1 (`L+X`) & Quick-Cast 2 (`L+Y`)**, **Fast-Forward** toggle & hold (`ZR` / `Tab`, `2x` / `3x` / `Max`), and **Boy/Dog Swap Shortcut** (`ZL` / `L3` / `R3`)
+  - **Cheats & Enhancements** (all off by default, live WRAM toggles):
     - **Infinite Stamina (Attack & Sprint)** (Boy & Dog gauges stay at 100%)
     - **Full Health (God Mode)** (continuously refills Boy & Dog HP to current max)
     - **Fast Alchemy Leveling** (levels equipped formulas rapidly on cast)
@@ -36,7 +46,7 @@ A native desktop and Nintendo Switch recompilation of **Secret of Evermore** (US
     - **All Weapons & Spells** (unlocks all 14 weapons and all 35 Alchemy formulas)
     - **Infinite Currency** (999,999 Talons, Jewels, Gold Coins, and Credits)
     - **Quick Level Up** (keeps Boy & Dog 1 XP below next level)
-  - **Reset Game** and **Return to Launcher** (`QUIT GAME` + `▶ RESUME` mid-session)
+  - **Reset Game** and **Return to Launcher** (automatically saves `Auto (Exit)` Slot 0 when enabled)
 
 ### Controls & Shortcuts
 
@@ -44,7 +54,8 @@ A native desktop and Nintendo Switch recompilation of **Secret of Evermore** (US
 | --- | --- | --- |
 | **Quick Menu** | `Minus + Plus` | `F7` or `Select + Start` |
 | **Save States (Direct)** | `Minus + R` | `Select + R` |
-| **Fast-Forward (Hold)** | `ZR` (configurable in Controls & Speed) | `Tab` or `ZR / R2` |
+| **Quick-Cast Alchemy 1 / 2** | `L + X` / `L + Y` | `L + X` / `L + Y` |
+| **Fast-Forward (Hold)** | `ZR` (configurable in Gameplay & Controls) | `Tab` or `ZR / R2` |
 | **Boy / Dog Swap** | `Minus` or `ZL` (configurable: `Off`/`ZL`/`L3`/`R3`) | `Right Shift` / `Select` |
 | **Rewind Filmstrip** | Quick Menu → Rewind (`Select + R3`) | `F8` or `Select + R3` |
 
