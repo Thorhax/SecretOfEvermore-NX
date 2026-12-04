@@ -236,7 +236,7 @@ index 57fe6bc..85091e3 100644
          uint8 lo = cart_read(g_snes->cart, bank, addr);
          cpu->open_bus = lo;
 diff --git a/runner/src/cpu_state.h b/runner/src/cpu_state.h
-index f9b1e26..8b8f537 100644
+index f9b1e26..11141d5 100644
 --- a/runner/src/cpu_state.h
 +++ b/runner/src/cpu_state.h
 @@ -367,6 +367,10 @@ static inline void cpu_write_y_x(CpuState *cpu, uint16 v) {
@@ -250,6 +250,21 @@ index f9b1e26..8b8f537 100644
      cpu->_flag_C = (cpu->P & CPU_P_C) ? 1 : 0;
      cpu->_flag_Z = (cpu->P & CPU_P_Z) ? 1 : 0;
      cpu->_flag_I = (cpu->P & CPU_P_I) ? 1 : 0;
+@@ -447,6 +451,14 @@ static inline void cpu_push_interrupt_frame_at(CpuState *cpu, uint32 pc24) {
+     cpu_write8(cpu, 0x00, cpu->S, (uint8)(pc24 >> 8)); cpu->S = (uint16)(cpu->S - 1);  /* PCH */
+     cpu_write8(cpu, 0x00, cpu->S, (uint8)pc24); cpu->S = (uint16)(cpu->S - 1);  /* PCL */
+     cpu_write8(cpu, 0x00, cpu->S, cpu->P); cpu->S = (uint16)(cpu->S - 1);
++    /* 65816 hardware interrupt entry (NMI/IRQ): set I=1, clear D=0, PB=0
++     * (matching interp816_doInterrupt). Leaving D=1 causes NMI/IRQ arithmetic
++     * (e.g. SoE's $80:8411 DMA ring-buffer ADC #$0008) to execute in BCD mode
++     * and infinite-loop whenever an interrupt preempts a SED routine. */
++    cpu->_flag_I = 1;
++    cpu->_flag_D = 0;
++    cpu->P = (uint8)((cpu->P | CPU_P_I) & ~CPU_P_D);
++    cpu->PB = 0;
+ }
+ 
+ /* Generated host-C control flow has no runtime PC offset. Its generated RTI
 diff --git a/runner/src/desktop/config.h b/runner/src/desktop/config.h
 index af56ff1..5f112b1 100644
 --- a/runner/src/desktop/config.h

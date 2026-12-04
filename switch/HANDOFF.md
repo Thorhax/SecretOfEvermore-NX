@@ -1,11 +1,12 @@
-# Secret of Evermore (SNES) — Session Handoff (2026-12-03)
+# Secret of Evermore (SNES) — Session Handoff (2026-12-04, `v1.0.0`)
 
 ## Current Status
-Everything is **built, optimized for stock `1020 MHz` Switch clocks, verified on real docked Nintendo Switch hardware (`192.168.1.203`), synced to `/switch/SecretOfEvermore/`, and packaged** cleanly.
+Everything is **built (`v1.0.0`), optimized for stock `1020 MHz` Switch clocks, verified bit-exact vs. Pure LLE across all four eras, soak-tested on real docked Nintendo Switch hardware (`192.168.1.203`), synced to `/switch/SecretOfEvermore/`, packaged, and tagged `v1.0.0`**.
 
-- Desktop build: `build/SecretOfEvermoreSNESRecomp` (SDL3 `SDL_Renderer` + OpenGL 3.3 Quick Menu verified; `+65%` faster desktop benchmark `148.5 -> 245.1 fps`)
-- Switch NRO: `build-switch/SecretOfEvermore.nro` (`12.7 MB`, custom `256×256` baseline Thraxx `switch/icon.jpg` — synced & hardware-verified in Sphaira)
+- Desktop build: `build/SecretOfEvermoreSNESRecomp` (`1.0.0`, SDL3 `SDL_Renderer` + OpenGL 3.3 Quick Menu verified; `+65%` faster desktop benchmark `148.5 -> 245.1 fps`)
+- Switch NRO: `build-switch/SecretOfEvermore.nro` (`1.0.0`, `12.7 MB`, custom `256×256` baseline Thraxx `switch/icon.jpg` — synced & hardware-verified in Sphaira)
 - ROM-free Switch release zip: `dist/SecretOfEvermore-NX.zip` (audited: zero ROMs, saves, states, or credentials)
+- Release notes: `RELEASE_NOTES.md`
 - Submodule patches (in sync & reverse-apply verified):
   - `switch/patches/snesrecomp-switch.patch`
   - `switch/patches/recomp-ui-switch.patch`
@@ -32,7 +33,9 @@ Verified on real docked Switch hardware at **stock un-overclocked `1020 MHz` CPU
 4. **16:9 Widescreen + Mode 4 PPU + Full 16:9 Sprite Extension** (`src/soe_widescreen.{h,c}`, `src/game_rtl.c`, `snesrecomp/runner/src/snes/ppu.c`): Mode 4 renderer (`PpuDrawBackground_mode4_opt`), full-width 16:9 BG1/BG2 tile pre-streaming from WRAM bank `$7F:0000` (`$08EE`/`$08F0`), corner-anchored 16:9 Boy/Dog HUD, non-invasive `$80:9040` pre/post OAM hooks extending all sprites (Boy, Dog, enemies, NPCs, spells, projectiles) seamlessly across `[-64..+319]` without 4:3 edge pop-out, verified across Prehistoria, Antiqua, Gothica (Ivor Tower `0/57,344` pixel diff vs LLE), and Omnitopia (including Map `0x00` guard fix).
 5. **Launcher & Switch UX**: Custom `recomp/launcher/boxart.tga`, single clean `Browse For ROM` button on `__SWITCH__`, Switch `A` = Confirm / `B` = Back mapping, and single-`A` frame-1 `PLAY`/`RESUME` activation.
 6. **Critical Stability & AOT Accuracy Fixes**:
-   - **65816 `x_flag=1` X/Y high-byte zeroing in `cpu_p_to_mirrors()`** (`snesrecomp/runner/src/cpu_state.h`, reflected in `switch/patches/snesrecomp-switch.patch`): zero `cpu->X &= 0xFFu` and `cpu->Y &= 0xFFu` whenever `SEP`/`PLP`/`RTI` sets `x_flag = 1`, matching real 65816 hardware and `interp816_setFlags()`. Fixes out-of-bounds WRAM LRU indexing in `bank_80_9033_M0X0` (and all other AOT routines performing 16-bit index loads followed by `SEP #$10`/`#$30`) that corrupted the 8×8/16×16 sprite VRAM caches (Boy HUD portrait top-right 8×8 quadrant `VRAM $6810`, damage numbers, hit sparks, and enemy sprites). Verified `0 / 131,072` WRAM diff across 2,751 frames, `0 / 65,536` VRAM diff, `0 / 544` OAM diff, `0 / 57,344` pixel diff vs Pure LLE on desktop, and 7,200 frames (`60.0 fps`, `dropped=0`, `audio_wait=0.00 ms`, `0` `[brk]`s) of live Junkyard combat at stock `1020 MHz` on Switch.
+   - **65816 `x_flag=1` X/Y high-byte zeroing in `cpu_p_to_mirrors()`** (`snesrecomp/runner/src/cpu_state.h`, reflected in `switch/patches/snesrecomp-switch.patch`): zero `cpu->X &= 0xFFu` and `cpu->Y &= 0xFFu` whenever `SEP`/`PLP`/`RTI` sets `x_flag = 1`, matching real 65816 hardware and `interp816_setFlags()`. Fixes out-of-bounds WRAM LRU indexing in `bank_80_9033_M0X0` (and all other AOT routines performing 16-bit index loads followed by `SEP #$10`/`#$30`) that corrupted the 8×8/16×16 sprite VRAM caches (Boy HUD portrait top-right 8×8 quadrant `VRAM $6810`, damage numbers, hit sparks, and enemy sprites).
+   - **65816 hardware interrupt entry state in `cpu_push_interrupt_frame_at()`** (`snesrecomp/runner/src/cpu_state.h`, reflected in `switch/patches/snesrecomp-switch.patch`): set `I = 1`, clear `D = 0`, and clear `PB = 0` after pushing `P` (matching `interp816_doInterrupt()`). Prevents NMI DMA-queue infinite loops (`$80:8411 ADC #$0008` executing in BCD mode) whenever an NMI preempts a `SED` decimal-formatting routine (e.g. opening Equipment/Stats menus).
+   - **Multi-Era Bit-Exact AOT vs. Pure LLE Verification**: `0 / 65,536` VRAM diff, `0 / 544` OAM diff, `0 / 512` CGRAM diff, `0 / 131,072` WRAM diff, and `0 / 57,344` pixel diff (`0` `[brk]`s) across Prehistoria (New Game / Mode 4 Naming / Podunk 1965 Intro), Antiqua (Crustacia / Boy-Dog swap / Ring Menu / Equip submenu), Gothica (Ivor Tower), and Omnitopia (Junkyard combat / Ring Menu / Equipment submenu).
    - Excluded `$80:9040` (also hosts widescreen OAM pre/post hooks), `$80:96BB`, `$8C:F121`, `$80:8507`, `$80:8523` in `src/game_rtl.c`, fixed `RtlReset()`, serialized `beam_frame_driver`, added `ppu_rasterReset()` on load/reset, fixed `RunRewindLoop` initial pad snapshot.
 
 ## Quick Resume Commands
