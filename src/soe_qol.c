@@ -362,13 +362,14 @@ bool SoeQol_TriggerQuickCast(int equipped_slot) {
 
 /* ── HD Rumble Read-Only State Watcher ─────────────────────────────────────
  * Fires ONLY on:
- *   1. Boy taking damage -> Boy's controller
- *   2. Dog taking damage -> Dog's controller
- *   3. Offensive Alchemy spell hitting an enemy -> Boy's controller
- * In 2-Player Co-op mode, routes strictly to the controller owning that
- * character (P1 vs P2 via $7E:0F42) with independent cooldowns. Zero rumble
- * on movement, sprinting, or normal weapon swings. */
-#define SOE_RUMBLE_ENEMY_SLOTS 22 /* entity indices 2..23 ($4FE5.. stride $AE) */
+ *   1. Boy taking damage -> Boy's controller ONLY
+ *   2. Dog taking damage -> Dog's controller ONLY
+ *   3. Offensive Alchemy spell landing on an enemy -> Boy's controller ONLY
+ * Walks Secret of Evermore's real active entity linked list ($7E:3DDF ->
+ * ent+0x5E -> ... -> $0000, enemies at < $4E89, HP at +0x2A) so non-entity
+ * WRAM timers/particles never cause false spell-cast rumble spam.
+ * Independent cooldowns ensure Boy/Dog damage is never blocked by spell hits. */
+#define SOE_RUMBLE_MAX_ENEMIES 48
 
 static bool SoeQol_IsOffensiveFormula(uint32_t id) {
     /* True for formulas that damage/debuff enemies (excludes heals/buffs/utility). */
@@ -397,6 +398,21 @@ static bool SoeQol_IsOffensiveFormula(uint32_t id) {
     }
 }
 
+static bool SoeQol_IsSelectedRingFormulaOffensive(const uint8_t *ram) {
+    uint16_t ring_idx = rd16(ram, 0x07EEu);
+    uint16_t cur = 0;
+    for (int i = 8; i >= 0; --i) {
+        uint8_t v = ram[0x0AD2u + (uint32_t)i];
+        if (v != 0xFFu && (v >> 1) < 35u) {
+            if (cur == ring_idx) {
+                return SoeQol_IsOffensiveFormula((uint32_t)(v >> 1));
+            }
+            cur++;
+        }
+    }
+    return false;
+}
+
 typedef struct RumbleMonitor {
     bool     primed;
     bool     pre_valid;
@@ -406,10 +422,13 @@ typedef struct RumbleMonitor {
     uint32_t pre_ing_sum;
     uint16_t pre_formula_xp[35];
     uint16_t pre_formula_lv[35];
-    uint16_t pre_enemy_hp[SOE_RUMBLE_ENEMY_SLOTS];
-    uint16_t pre_enemy_flags[SOE_RUMBLE_ENEMY_SLOTS];
-    uint32_t spell_window_frames; /* >0 after offensive spell cast, awaiting impact */
-    uint32_t cooldown_frames[2];  /* independent P1 / P2 cooldowns */
+    int      pre_enemy_count;
+    uint16_t pre_enemy_addr[SOE_RUMBLE_MAX_ENEMIES];
+    uint16_t pre_enemy_hp[SOE_RUMBLE_MAX_ENEMIES];
+    uint32_t spell_window_frames; /* >0 after offensive spell cast, awaiting enemy impact */
+    uint32_t cd_boy_hit;          /* independent Boy damage cooldown */
+    uint32_t cd_dog_hit;          /* independent Dog damage cooldown */
+    uint32_t cd_spell_hit;        /* independent offensive spell-hit cooldown */
 } RumbleMonitor;
 
 static RumbleMonitor s_rumble = { 0 };
@@ -438,9 +457,11 @@ void SoeQol_OnReset(void) {
     s_sprint_toggled = true;
     s_rumble.primed = false;
     s_rumble.pre_valid = false;
+    s_rumble.pre_enemy_count = 0;
     s_rumble.spell_window_frames = 0;
-    s_rumble.cooldown_frames[0] = 0;
-    s_rumble.cooldown_frames[1] = 0;
+    s_rumble.cd_boy_hit = 0;
+    s_rumble.cd_dog_hit = 0;
+    s_rumble.cd_spell_hit = 0;
     s_coop_hooks_installed = false;
     SoeQol_InstallHooks();
 }
@@ -622,15 +643,30 @@ void SoeQol_BeforeFrame(Snes *snes) {
                 s_rumble.pre_formula_xp[i] = rd16(ram, 0x2F52u + i * 2u);
                 s_rumble.pre_formula_lv[i] = rd16(ram, 0x2F98u + i * 2u);
             }
-            for (int e = 0; e < SOE_RUMBLE_ENEMY_SLOTS; ++e) {
-                uint32_t base = 0x4E89u + (uint32_t)(e + 2) * 0xAEu;
-                s_rumble.pre_enemy_flags[e] = rd16(ram, base + 0x10u);
-                s_rumble.pre_enemy_hp[e]    = rd16(ram, base + 0x2Au);
+            /* Snapshot live enemies from the real $7E:3DDF entity linked list. */
+            int ecount = 0;
+            uint16_t ent = rd16(ram, 0x3DDFu);
+            while (ent >= 0x3000u && ent < 0x5000u && ecount < SOE_RUMBLE_MAX_ENEMIES) {
+                if (ent < 0x4E89u) {
+                    bool dup = false;
+                    for (int k = 0; k < ecount; ++k) {
+                        if (s_rumble.pre_enemy_addr[k] == ent) { dup = true; break; }
+                    }
+                    if (dup) break;
+                    s_rumble.pre_enemy_addr[ecount] = ent;
+                    s_rumble.pre_enemy_hp[ecount]   = rd16(ram, (uint32_t)ent + 0x2Au);
+                    ecount++;
+                }
+                uint16_t nxt = rd16(ram, (uint32_t)ent + 0x5Eu);
+                if (nxt == ent) break;
+                ent = nxt;
             }
+            s_rumble.pre_enemy_count = ecount;
         }
     } else {
         s_rumble.primed              = false;
         s_rumble.pre_valid           = false;
+        s_rumble.pre_enemy_count     = 0;
         s_rumble.spell_window_frames = 0;
     }
 
@@ -687,21 +723,20 @@ void SoeQol_AfterFrame(Snes *snes) {
     if (snesrecomp_host_get_rumble_strength() <= 0 || !s_rumble.pre_valid || !soe_in_gameplay(snes)) {
         return;
     }
-    if (g_ppu && ((g_ppu->bgmode & 7) != 1 || (g_ppu->inidisp & 0x80) != 0)) {
-        return;
-    }
 
     const uint8_t *ram = snes->ram;
     uint16_t map_id = rd16(ram, 0x0ADBu);
     if (map_id != s_rumble.map_id) {
         s_rumble.map_id              = map_id;
         s_rumble.pre_valid           = false;
+        s_rumble.pre_enemy_count     = 0;
         s_rumble.spell_window_frames = 0;
         return;
     }
 
-    if (s_rumble.cooldown_frames[0] > 0) s_rumble.cooldown_frames[0]--;
-    if (s_rumble.cooldown_frames[1] > 0) s_rumble.cooldown_frames[1]--;
+    if (s_rumble.cd_boy_hit > 0)          s_rumble.cd_boy_hit--;
+    if (s_rumble.cd_dog_hit > 0)          s_rumble.cd_dog_hit--;
+    if (s_rumble.cd_spell_hit > 0)        s_rumble.cd_spell_hit--;
     if (s_rumble.spell_window_frames > 0) s_rumble.spell_window_frames--;
 
     /* Determine which physical controller owns Boy and which owns Dog.
@@ -715,7 +750,8 @@ void SoeQol_AfterFrame(Snes *snes) {
         dog_player = dog_is_p1 ? 0 : 1;
     }
 
-    /* Detect offensive Alchemy spell cast to arm the enemy-hit impact window. */
+    /* Detect offensive Alchemy spell cast to arm the enemy-hit impact window.
+     * Never rumbles on cast itself — only waits for an enemy's HP to drop. */
     bool offensive_cast = false;
     bool any_formula_xp_changed = false;
     for (uint32_t i = 0; i < 35u; ++i) {
@@ -729,54 +765,74 @@ void SoeQol_AfterFrame(Snes *snes) {
         }
     }
     if (!any_formula_xp_changed) {
-        /* Fallback for Lv9 maxed offensive spells (no XP change, only ingredients drop). */
+        /* Fallback for Lv9 maxed offensive spells (no XP change, only ingredients drop):
+         * verify the selected Alchemy Ring formula is offensive so Lv9 heals never arm it. */
         uint32_t ing = 0;
         for (uint32_t a = 0x22FFu; a <= 0x2314u; ++a) ing += ram[a];
-        if (ing < s_rumble.pre_ing_sum) {
+        if (ing < s_rumble.pre_ing_sum && SoeQol_IsSelectedRingFormulaOffensive(ram)) {
             offensive_cast = true;
         }
     }
     if (offensive_cast) {
-        s_rumble.spell_window_frames = 220; /* ~3.6s covers Crush/Fireball/Nitro/Storm */
+        s_rumble.spell_window_frames = 200; /* ~3.3s covers Crush/Fireball/Nitro/Storm */
     }
 
-    /* 1. Boy took damage -> rumble Boy's controller ONLY */
+    /* 1. Boy took damage -> rumble Boy's controller ONLY (independent cooldown) */
     uint16_t boy_hp = rd16(ram, 0x4EB3u);
     if (boy_hp < s_rumble.pre_boy_hp && s_rumble.pre_boy_hp <= 999u &&
-        s_rumble.cooldown_frames[boy_player] == 0) {
+        s_rumble.cd_boy_hit == 0) {
         uint16_t dmg = (uint16_t)(s_rumble.pre_boy_hp - boy_hp);
-        float heavy = (dmg >= 25u) ? 0.95f : 0.75f;
-        snesrecomp_host_trigger_rumble_player(boy_player, heavy, 0.58f, dmg >= 25u ? 200u : 140u);
-        s_rumble.cooldown_frames[boy_player] = 10;
+        float heavy = (dmg >= 25u) ? 0.95f : 0.80f;
+        snesrecomp_host_trigger_rumble_player(boy_player, heavy, 0.62f, dmg >= 25u ? 210u : 150u);
+        s_rumble.cd_boy_hit = 12;
     }
 
-    /* 2. Dog took damage -> rumble Dog's controller ONLY */
+    /* 2. Dog took damage -> rumble Dog's controller ONLY (independent cooldown) */
     uint16_t dog_hp = rd16(ram, 0x4F61u);
     if (dog_hp < s_rumble.pre_dog_hp && s_rumble.pre_dog_hp <= 999u &&
-        s_rumble.cooldown_frames[dog_player] == 0) {
+        s_rumble.cd_dog_hit == 0) {
         uint16_t dmg = (uint16_t)(s_rumble.pre_dog_hp - dog_hp);
-        float heavy = (dmg >= 25u) ? 0.90f : 0.68f;
-        snesrecomp_host_trigger_rumble_player(dog_player, heavy, 0.52f, dmg >= 25u ? 190u : 135u);
-        s_rumble.cooldown_frames[dog_player] = 10;
+        float heavy = (dmg >= 25u) ? 0.90f : 0.72f;
+        snesrecomp_host_trigger_rumble_player(dog_player, heavy, 0.55f, dmg >= 25u ? 195u : 140u);
+        s_rumble.cd_dog_hit = 12;
     }
 
-    /* 3. Offensive Alchemy spell hit an enemy -> rumble Boy's controller ONLY */
-    if (s_rumble.spell_window_frames > 0 && s_rumble.cooldown_frames[boy_player] == 0) {
+    /* 3. Offensive Alchemy spell actually hit a live enemy -> rumble Boy's controller ONLY */
+    if (s_rumble.spell_window_frames > 0 && s_rumble.cd_spell_hit == 0 &&
+        s_rumble.pre_enemy_count > 0) {
         bool enemy_hit = false;
-        for (int e = 0; e < SOE_RUMBLE_ENEMY_SLOTS; ++e) {
-            uint32_t base = 0x4E89u + (uint32_t)(e + 2) * 0xAEu;
-            uint16_t flags = rd16(ram, base + 0x10u);
-            uint16_t hp    = rd16(ram, base + 0x2Au);
-            uint16_t pre_hp = s_rumble.pre_enemy_hp[e];
-            if (s_rumble.pre_enemy_flags[e] != 0 && flags != 0 &&
-                pre_hp > 0 && pre_hp <= 30000u && hp < pre_hp) {
-                enemy_hit = true;
-                break;
+        /* Walk the post-frame $7E:3DDF linked list to verify the enemy is still live
+         * (prevents despawned/reallocated slots from causing false hits). */
+        uint16_t cur_ent = rd16(ram, 0x3DDFu);
+        int walked = 0;
+        while (cur_ent >= 0x3000u && cur_ent < 0x5000u && walked < SOE_RUMBLE_MAX_ENEMIES) {
+            if (cur_ent < 0x4E89u) {
+                for (int i = 0; i < s_rumble.pre_enemy_count; ++i) {
+                    if (s_rumble.pre_enemy_addr[i] == cur_ent) {
+                        uint16_t pre_hp = s_rumble.pre_enemy_hp[i];
+                        uint16_t hp     = rd16(ram, (uint32_t)cur_ent + 0x2Au);
+                        if (pre_hp > 0 && pre_hp <= 30000u && hp < pre_hp) {
+                            enemy_hit = true;
+                        }
+                        break;
+                    }
+                }
+                if (enemy_hit) break;
             }
+            uint16_t nxt = rd16(ram, (uint32_t)cur_ent + 0x5Eu);
+            if (nxt == cur_ent) break;
+            cur_ent = nxt;
+            walked++;
         }
         if (enemy_hit) {
-            snesrecomp_host_trigger_rumble_player(boy_player, 0.74f, 0.86f, 180u);
-            s_rumble.cooldown_frames[boy_player] = 12;
+            snesrecomp_host_trigger_rumble_player(boy_player, 0.76f, 0.88f, 185u);
+            s_rumble.cd_spell_hit = 18;
+            /* Trim remaining window after first impact so single-hit spells rumble once
+             * and subsequent melee hits cannot falsely trigger spell rumble, while still
+             * covering staggered AoE hits (Nitro / Lightning Storm) within 0.4s. */
+            if (s_rumble.spell_window_frames > 24u) {
+                s_rumble.spell_window_frames = 24u;
+            }
         }
     }
 }

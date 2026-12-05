@@ -115,7 +115,7 @@ index 60804fc..9e0b17b 100644
 +
  #endif /* SNESRECOMP_BEAM_FRAME_DRIVER_H */
 diff --git a/runner/src/common_rtl.c b/runner/src/common_rtl.c
-index 8a0b04d..5e40b76 100644
+index 8a0b04d..7c182ac 100644
 --- a/runner/src/common_rtl.c
 +++ b/runner/src/common_rtl.c
 @@ -260,7 +260,11 @@ void rtl_apu_restore_pacing(uint64_t frame_start_master, uint8_t frame_time_vali
@@ -189,23 +189,67 @@ index 8a0b04d..5e40b76 100644
    ++s_state_generation;
    return true;
  }
-@@ -2239,6 +2273,7 @@ static int16 s_render_hold_r;      /* interpolation partner across calls       *
- static int s_render_starved;       /* in a starvation episode (drives fade-in) */
- static int s_render_fade_pos;      /* fade-in progress, carried across calls   */
- static double s_render_occ_ema = -1.0; /* burst-filtered occupancy, -1 = unset */
-+static double s_render_ff_rate = 1.0;  /* smooth fast-forward resampling ratio */
- static bool s_render_priming = true;
- static int s_render_fade_out;
+@@ -2145,41 +2179,30 @@ void RtlSetSpeculativeFrame(bool on) { g_rtl_speculative_frame = on; }
+ bool RtlSpeculativeFrame(void) { return g_rtl_speculative_frame; }
  
-@@ -2249,6 +2284,7 @@ static int s_render_fade_out;
- static void rtl_reset_audio_delivery(void) {
-   s_render_phase = 0;
-   s_render_occ_ema = -1.0;
-+  s_render_ff_rate = 1.0;
-   s_render_priming = true;
-   s_render_starved = 1;
-   s_render_fade_pos = 0;
-@@ -2285,6 +2321,14 @@ void RtlSetAudioOutputRate(int freq) {
+ void RtlAudioSetFastForward(bool active) {
+-  if (!active && !g_audio_fast_forward && g_audio_recovery_frames == 0)
++  if (active == g_audio_fast_forward && g_audio_recovery_frames == 0)
+     return;
+   RtlApuLock();
+   if (active && !g_audio_fast_forward) {
+-    /* A new fast-forward interval supersedes the prior continuity ramp. */
++    /* Entering fast-forward: cancel any prior one-shot recovery ramp. */
+     g_audio_recovery_frames = 0;
+     g_audio_recovery_remaining = 0;
+   } else if (!active && g_audio_fast_forward) {
+-    g_audio_recovery_frames = 30;
+-    g_audio_recovery_anchor_l = g_audio_last_output_l;
+-    g_audio_recovery_anchor_r = g_audio_last_output_r;
+-    g_audio_recovery_remaining = RTL_AUDIO_RECOVERY_RAMP;
+-  }
+-  if (!active && g_audio_recovery_frames != 0) {
+-    uint32_t available = g_snes->apu->dsp->sampleWrite -
+-                         g_snes->apu->dsp->sampleRead;
+-    /* Preserve the consumer's startup cushion. A stage upload or starvation
+-     * can re-enter priming during turbo; trimming below its threshold would
+-     * prevent playback from ever restarting and perpetually renew recovery.
+-     * Remove stale latency while allowing the same delivery gate to open. */
+-    uint32_t discarded = dsp_trimSamples(g_snes->apu->dsp,
+-                                          RTL_AUDIO_TARGET_NATIVES);
+-    if (discarded != 0) {
+-      audio_trace_on_fast_forward_discard(discarded,
+-                                           available - discarded);
+-      g_audio_recovery_anchor_l = g_audio_last_output_l;
+-      g_audio_recovery_anchor_r = g_audio_last_output_r;
+-      g_audio_recovery_remaining = RTL_AUDIO_RECOVERY_RAMP;
+-      /* The host frame-delay clock may still be catching up after a long
+-       * turbo interval. Require a full stable window after the most recent
+-       * trim instead of expiring recovery after a fixed number of fast game
+-       * frames. This makes release behavior independent of turbo duration. */
+-      g_audio_recovery_frames = 30;
+-    } else {
+-      g_audio_recovery_frames--;
++    /* Leaving fast-forward: WSOLA already kept the ring near target occupancy.
++     * Perform at most ONE single trim if stale excess remains, and never enter
++     * a persistent multi-frame trim loop (which chopped normal 534-sample
++     * frames and caused continuous post-FF static). */
++    g_audio_recovery_frames = 0;
++    uint32_t available = dsp_available(g_snes->apu->dsp);
++    if (available > RTL_AUDIO_TARGET_NATIVES + 1600u) {
++      uint32_t discarded = dsp_trimSamples(g_snes->apu->dsp,
++                                           RTL_AUDIO_TARGET_NATIVES);
++      if (discarded != 0) {
++        audio_trace_on_fast_forward_discard(discarded,
++                                            available - discarded);
++        g_audio_recovery_anchor_l = g_audio_last_output_l;
++        g_audio_recovery_anchor_r = g_audio_last_output_r;
++        g_audio_recovery_remaining = RTL_AUDIO_RECOVERY_RAMP;
++      }
+     }
+   }
+   g_audio_fast_forward = active;
+@@ -2285,6 +2308,14 @@ void RtlSetAudioOutputRate(int freq) {
      s_render_output_rate = (double)freq;
  }
  
@@ -220,7 +264,7 @@ index 8a0b04d..5e40b76 100644
  /* Accessor for other consumers that must resample onto the same device rate
   * as rtl_render_native (e.g. msu1_mix's 44.1 kHz track -> device-rate
   * conversion in snes/msu1.c). Declared extern locally there rather than
-@@ -2310,18 +2354,43 @@ static void rtl_render_native(Dsp *dsp, int16 *out, int frames) {
+@@ -2310,18 +2341,30 @@ static void rtl_render_native(Dsp *dsp, int16 *out, int frames) {
      s_render_fade_pos = 0;
    }
  
@@ -237,29 +281,16 @@ index 8a0b04d..5e40b76 100644
 -  /* Natives to advance per output frame: the rate ratio, trimmed by the servo. */
 -  double ratio = (RTL_AUDIO_NATIVE_RATE / s_render_output_rate) * servo;
 +  double ratio;
++  uint32_t ff_wsola_skip = 0;
++  int ff_wsola_split = frames;
 +  if (g_audio_fast_forward) {
-+    /* During Fast-Forward (2x/3x/Max), dynamically speed up resampling to match
-+     * the guest's actual production rate so the DSP ring never overflows and
-+     * drops mid-waveform chunks (eliminating harsh fast-forward static). */
-+    if (available > DSP_SAMPLE_RING - 1024u) {
-+      /* Uncapped Max (>4x) safety trim with smooth continuity crossfade. */
-+      uint32_t dropped = dsp_trimSamples(dsp, RTL_AUDIO_TARGET_NATIVES);
-+      if (dropped != 0) {
-+        available = dsp_available(dsp);
-+        g_audio_recovery_anchor_l = g_audio_last_output_l;
-+        g_audio_recovery_anchor_r = g_audio_last_output_r;
-+        g_audio_recovery_remaining = RTL_AUDIO_RECOVERY_RAMP;
-+      }
-+    }
-+    double excess = (double)available - (double)RTL_AUDIO_TARGET_NATIVES;
-+    double target_ff = 1.0 + excess / 1400.0;
-+    if (target_ff < 1.0) target_ff = 1.0;
-+    if (target_ff > 4.0) target_ff = 4.0;
-+    s_render_ff_rate += 0.18 * (target_ff - s_render_ff_rate);
++    /* Pitch-preserving WSOLA (Waveform Similarity Overlap-Add) time-compression
++     * during Fast-Forward: keep playback at exact 1.0x natural pitch (no
++     * chipmunk/squeaky pitch-up) while skipping excess buffered audio across
++     * a phase-aligned 8ms smoothstep crossfade so the ring never overflows. */
++    ratio = RTL_AUDIO_NATIVE_RATE / s_render_output_rate;
 +    s_render_occ_ema = (double)available;
-+    ratio = (RTL_AUDIO_NATIVE_RATE / s_render_output_rate) * s_render_ff_rate;
 +  } else {
-+    s_render_ff_rate = 1.0;
 +    /* Servo: steer ring occupancy toward the target cushion, on top of the fixed
 +     * native->device rate conversion. */
 +    if (s_render_occ_ema < 0.0) s_render_occ_ema = (double)available;
@@ -276,6 +307,99 @@ index 8a0b04d..5e40b76 100644
  
    /* Natives spanned by this request, including the carried phase. The last
     * output frame interpolates between floor(pos) and floor(pos)+1, so one
+@@ -2329,6 +2372,44 @@ static void rtl_render_native(Dsp *dsp, int16 *out, int frames) {
+   double span = s_render_phase + (double)(frames - 1) * ratio;
+   uint32_t need = (uint32_t)span + 2;
+ 
++  if (g_audio_fast_forward && frames >= 128 && available > need) {
++    const uint32_t target_after =
++        (RTL_AUDIO_TARGET_NATIVES > 2048u) ? (RTL_AUDIO_TARGET_NATIVES - 512u) : 1536u;
++    if (available > need + target_after + 256u) {
++      int ov = (frames >= 512) ? 256 : (frames / 2);
++      ff_wsola_split = frames - ov;
++      uint32_t max_skip = available - need;
++      uint32_t nominal = available - need - target_after;
++      if (nominal > max_skip) nominal = max_skip;
++
++      /* WSOLA phase-alignment search around `nominal` (+/-96 samples, step 2)
++       * minimizing SAD over a 32-sample window so both grains match phase. */
++      uint32_t base_a = (uint32_t)(s_render_phase + (double)ff_wsola_split * ratio);
++      int32_t lo = (nominal > 96u) ? -96 : -(int32_t)(nominal > 64u ? nominal - 64u : 0u);
++      int32_t hi = (nominal + 96u <= max_skip) ? 96 : (int32_t)(max_skip - nominal);
++      uint32_t best_skip = nominal;
++      uint64_t best_sad = UINT64_MAX;
++      for (int32_t d = lo; d <= hi; d += 2) {
++        uint32_t cand = (uint32_t)((int32_t)nominal + d);
++        if (cand < 64u || cand > max_skip) continue;
++        uint64_t sad = 0;
++        for (uint32_t k = 0; k < 32u; k += 2) {
++          int16 al, ar, bl, br;
++          dsp_peek(dsp, base_a + k, &al, &ar);
++          dsp_peek(dsp, base_a + cand + k, &bl, &br);
++          int32_t dl = (int32_t)al - (int32_t)bl;
++          int32_t dr = (int32_t)ar - (int32_t)br;
++          sad += (uint64_t)(dl < 0 ? -dl : dl) + (uint64_t)(dr < 0 ? -dr : dr);
++        }
++        if (sad < best_sad) {
++          best_sad = sad;
++          best_skip = cand;
++        }
++      }
++      ff_wsola_skip = best_skip;
++    }
++  }
++
+   int usable = frames;
+   if (available < need) {
+     /* Starving. Emit every frame we can actually source rather than blanking
+@@ -2343,6 +2424,7 @@ static void rtl_render_native(Dsp *dsp, int16 *out, int frames) {
+     }
+   }
+ 
++  const int ff_ov_len = frames - ff_wsola_split;
+   for (int i = 0; i < usable; i++) {
+     double pos = s_render_phase + (double)i * ratio;
+     uint32_t idx = (uint32_t)pos;
+@@ -2350,8 +2432,24 @@ static void rtl_render_native(Dsp *dsp, int16 *out, int frames) {
+     int16 l0, r0, l1, r1;
+     dsp_peek(dsp, idx, &l0, &r0);
+     dsp_peek(dsp, idx + 1, &l1, &r1);
+-    int16 l = (int16)((double)l0 + ((double)l1 - (double)l0) * frac);
+-    int16 r = (int16)((double)r0 + ((double)r1 - (double)r0) * frac);
++    double fl = (double)l0 + ((double)l1 - (double)l0) * frac;
++    double fr = (double)r0 + ((double)r1 - (double)r0) * frac;
++
++    if (ff_wsola_skip > 0 && i >= ff_wsola_split && ff_ov_len > 0) {
++      /* Smoothstep overlap-add crossfade from grain A (pos) to grain B (pos + skip). */
++      double t = (double)(i - ff_wsola_split + 1) / (double)(ff_ov_len + 1);
++      double w = t * t * (3.0 - 2.0 * t);
++      int16 bl0, br0, bl1, br1;
++      dsp_peek(dsp, idx + ff_wsola_skip, &bl0, &br0);
++      dsp_peek(dsp, idx + ff_wsola_skip + 1, &bl1, &br1);
++      double bfl = (double)bl0 + ((double)bl1 - (double)bl0) * frac;
++      double bfr = (double)br0 + ((double)br1 - (double)br0) * frac;
++      fl = fl * (1.0 - w) + bfl * w;
++      fr = fr * (1.0 - w) + bfr * w;
++    }
++
++    int16 l = (int16)fl;
++    int16 r = (int16)fr;
+     /* Fade in out of a starvation episode so the recovery edge is not a step.
+      * The fade-out below ends at silence, so this ramps 0 -> signal.
+      *
+@@ -2378,9 +2476,10 @@ static void rtl_render_native(Dsp *dsp, int16 *out, int frames) {
+     /* Retire only the natives fully behind the new phase, so the interpolation
+      * partner for the next call stays resident. */
+     double consumed_span = s_render_phase + (double)usable * ratio;
+-    uint32_t retire = (uint32_t)consumed_span;
++    uint32_t retire = (uint32_t)consumed_span + ff_wsola_skip;
++    if (retire > available) retire = available;
+     dsp_advance(dsp, retire);
+-    s_render_phase = consumed_span - (double)retire;
++    s_render_phase = consumed_span - (double)((uint32_t)consumed_span);
+   }
+ 
+   if (usable < frames) {
 diff --git a/runner/src/common_rtl.h b/runner/src/common_rtl.h
 index 1b13e0c..20af77c 100644
 --- a/runner/src/common_rtl.h
