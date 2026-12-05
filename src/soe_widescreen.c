@@ -448,6 +448,15 @@ static void SoeWidescreen_EnemyCullHook(CpuState *cpu, uint32_t pc24) {
             interp_bridge_pre_opcode_redirect(0x8FDE43u);
         else
             interp_bridge_pre_opcode_redirect(0x8FDE3Bu);
+    } else if (pc24 == 0x8C8666u) {
+        /* Alchemy spell target eligibility X check (original 4:3 [-8 .. +264)).
+         * Widen by active 16:9 margins so enemies visible in the side margins
+         * can be targeted by both manual spells and Quick-Cast All-Enemies. */
+        int sx = (int)(int16_t)cpu->A;
+        if (sx >= -left - 8 && sx < 256 + right + 8)
+            interp_bridge_pre_opcode_redirect(0x8C8670u);
+        else
+            interp_bridge_pre_opcode_redirect(0x8C869Au);
     }
 }
 
@@ -459,11 +468,12 @@ void SoeWidescreen_InstallOamHooks(void) {
     interp_bridge_add_pre_opcode_hook(0x8090F5u, SoeWidescreen_OamPostHook);
     interp_bridge_add_pre_opcode_hook(0x8092F9u, SoeWidescreen_OamPostHook);
 
-    /* Widescreen enemy spawn/despawn/wake-up horizontal bounds */
+    /* Widescreen enemy spawn/despawn/wake-up & spell-target horizontal bounds */
     interp_bridge_add_pre_opcode_hook(0x8FC436u, SoeWidescreen_EnemyCullHook);
     interp_bridge_add_pre_opcode_hook(0x8FC494u, SoeWidescreen_EnemyCullHook);
     interp_bridge_add_pre_opcode_hook(0x8FDE0Au, SoeWidescreen_EnemyCullHook);
     interp_bridge_add_pre_opcode_hook(0x8FDE31u, SoeWidescreen_EnemyCullHook);
+    interp_bridge_add_pre_opcode_hook(0x8C8666u, SoeWidescreen_EnemyCullHook);
 }
 
 void SoeWidescreen_ApplyPpu(Ppu *ppu, Snes *snes) {

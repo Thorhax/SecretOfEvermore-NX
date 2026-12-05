@@ -25,6 +25,7 @@ void     SoeQuickMenu_Update(uint32_t pad, uint32_t now_ms, int key_down);
 void     SoeQuickMenu_HandlePointer(float x, float y, int pressed, int released);
 int      SoeQuickMenu_IsOpen(void);
 void     SoeQuickMenu_Close(void);
+void     SoeQuickMenu_ShowSpellBanner(const char *spell_name, int level, int is_multi_target);
 
 #ifdef __cplusplus
 }

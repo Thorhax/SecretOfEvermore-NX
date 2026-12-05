@@ -14,6 +14,7 @@
 #include "snes/snes.h"
 #include "snes_overlay_draw.h"
 #include "soe_cheats.h"
+#include "soe_quick_menu.h"
 
 SoeQolConfig g_soe_qol = {
     .coop_2p          = false,
@@ -306,6 +307,7 @@ typedef struct QuickCastState {
     int      phase;          /* 0=idle, 1=opening ring for instant cast */
     bool     instant;        /* true while LLE instant-cast hooks are armed */
     bool     tried_confirm;  /* prevents infinite loop if out of ingredients / no target */
+    uint8_t  formula_id;     /* 0..34 formula ID for 1.5s spell name banner */
     uint16_t ring_idx;
     uint32_t open_btn;       /* SNES_PAD_Y (Boy active) or SNES_PAD_X (Dog active) */
     int      timer;
@@ -334,14 +336,31 @@ static void SoeQol_QuickCastHook(CpuState *cpu, uint32_t pc24) {
             /* Returned here (out of ingredients or no valid target) -> clean cancel! */
             interp_bridge_pre_opcode_redirect(0x8EAE54u);
         }
+    } else if (pc24 == 0x8C88FFu) {
+        /* Right before LDA $05AD; BIT #$0200 in target selection: for all offensive
+         * enemy-targeted spells that allow multi-targeting (bit $0010 set, bit $0002
+         * clear), set bit $0200 so $8C:879B targets ALL live enemies on screen! */
+        if (g_snes && g_snes->ram) {
+            uint16_t fl = rd16(g_snes->ram, 0x05ADu);
+            if ((fl & 0x0010u) != 0 && (fl & 0x0002u) == 0) {
+                wr16(g_snes->ram, 0x05ADu, (uint16_t)(fl | 0x0200u));
+            }
+        }
     } else if (pc24 == 0x8C8915u) {
-        /* Default target already chosen in ($0B71) -> immediately confirm into $05AF! */
+        /* Target list already built in ($0B71) -> immediately confirm into $05AF! */
         interp_bridge_pre_opcode_redirect(0x8C89C6u);
     } else if (pc24 == 0x8EB1DAu) {
         /* Skip 22-frame Ring Close animation; jump straight to RTL. */
         interp_bridge_pre_opcode_redirect(0x8EB232u);
     } else if (pc24 == 0x8EAD67u || pc24 == 0x8EA3E9u) {
-        /* Cast launched or cleanly cancelled — disarm instant-cast hooks. */
+        /* Cast launched ($8E:AD67) -> show 1.5s spell name banner on screen! */
+        if (pc24 == 0x8EAD67u && g_snes && g_snes->ram && s_qc.formula_id < 35u) {
+            const uint8_t *ram = g_snes->ram;
+            int lv = (int)rd16(ram, 0x2F98u + (uint32_t)s_qc.formula_id * 2u);
+            int is_multi = (rd16(ram, 0x05AFu) == 0u && (rd16(ram, 0x05ADu) & 0x0001u) != 0) ? 1 : 0;
+            SoeQuickMenu_ShowSpellBanner(SoeQol_GetFormulaName(s_qc.formula_id), lv, is_multi);
+        }
+        /* Disarm instant-cast hooks on both cast launch and clean cancel. */
         s_qc.instant = false;
         s_qc.phase = 0;
         s_qc.tried_confirm = false;
@@ -354,6 +373,7 @@ void SoeQol_InstallHooks(void) {
         interp_bridge_add_pre_opcode_hook(0x8EB0CFu, SoeQol_QuickCastHook);
         interp_bridge_add_pre_opcode_hook(0x8EAE85u, SoeQol_QuickCastHook);
         interp_bridge_add_pre_opcode_hook(0x8EADBCu, SoeQol_QuickCastHook);
+        interp_bridge_add_pre_opcode_hook(0x8C88FFu, SoeQol_QuickCastHook);
         interp_bridge_add_pre_opcode_hook(0x8C8915u, SoeQol_QuickCastHook);
         interp_bridge_add_pre_opcode_hook(0x8EB1DAu, SoeQol_QuickCastHook);
         interp_bridge_add_pre_opcode_hook(0x8EAD67u, SoeQol_QuickCastHook);
@@ -398,6 +418,7 @@ bool SoeQol_TriggerQuickCast(int equipped_slot) {
     wr16(ram, 0x4F19u, 0x0002u);
     wr16(ram, 0x07EEu, ring_idx);
 
+    s_qc.formula_id    = (uint8_t)(val >> 1);
     s_qc.ring_idx      = ring_idx;
     s_qc.open_btn      = (rd16(ram, 0x0F42u) == 0x4F37u) ? SNES_PAD_X : SNES_PAD_Y;
     s_qc.phase         = 1;

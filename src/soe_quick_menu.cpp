@@ -115,6 +115,9 @@ std::vector<SDL_FColor> g_sdl3_color_scratch;
 #endif
 #endif
 
+char          g_spell_banner_text[96] = {};
+uint32_t      g_spell_banner_until_ms = 0;
+
 void ShowToast(const char *msg, uint32_t duration_ms = 2400) {
     std::snprintf(g_toast_text, sizeof(g_toast_text), "%s", msg ? msg : "");
     g_toast_until_ms = SDL_GetTicks() + duration_ms;
@@ -122,6 +125,10 @@ void ShowToast(const char *msg, uint32_t duration_ms = 2400) {
 
 bool HasActiveToast(uint32_t now_ms) {
     return g_toast_text[0] != '\0' && (int32_t)(g_toast_until_ms - now_ms) > 0;
+}
+
+bool HasActiveSpellBanner(uint32_t now_ms) {
+    return g_spell_banner_text[0] != '\0' && (int32_t)(g_spell_banner_until_ms - now_ms) > 0;
 }
 
 void SlotDisplayName(int slot, char *buf, size_t cap) {
@@ -1207,6 +1214,41 @@ void DrawOverlayUi(float fps, uint32_t now_ms, ImTextureID thumb_tex) {
         DrawCompactHudWidget(fg, font, io, ui_scale);
     }
 
+    if (!g_visible && HasActiveSpellBanner(now_ms)) {
+        /* Classic Secret of Evermore royal-blue & gold spell cast banner (1.5s)
+         * with smooth 200ms fade-out at the end. */
+        int32_t rem_ms = (int32_t)(g_spell_banner_until_ms - now_ms);
+        float alpha_f = (rem_ms < 200) ? std::clamp((float)rem_ms / 200.0f, 0.0f, 1.0f) : 1.0f;
+        const int a_bg   = (int)(238.0f * alpha_f);
+        const int a_bdr  = (int)(255.0f * alpha_f);
+        const int a_txt  = (int)(255.0f * alpha_f);
+        const int a_shd  = (int)(210.0f * alpha_f);
+
+        const float banner_text_sz = 34.0f * std::clamp(font_scale * 0.96f, 0.70f, 1.18f);
+        const ImVec2 extent = font->CalcTextSizeA(banner_text_sz, 1e9f, 0.0f, g_spell_banner_text);
+        const float pad_x = 28.0f * ui_scale;
+        const float pad_y = 10.0f * ui_scale;
+        const float box_w = std::max(extent.x + pad_x * 2.0f, 240.0f * ui_scale);
+        const float box_h = extent.y + pad_y * 2.0f;
+        const float x0 = (io.DisplaySize.x - box_w) * 0.5f;
+        const float y0 = 18.0f * ui_scale;
+        const ImVec2 p0{x0, y0};
+        const ImVec2 p1{x0 + box_w, y0 + box_h};
+        const float rnd = 7.0f * ui_scale;
+
+        fg->AddRectFilled(p0, p1, IM_COL32(10, 22, 138, a_bg), rnd);
+        fg->AddRect(p0, p1, IM_COL32(235, 195, 65, a_bdr), rnd, 0, 2.5f * ui_scale);
+        fg->AddRect({p0.x + 2.5f * ui_scale, p0.y + 2.5f * ui_scale},
+                    {p1.x - 2.5f * ui_scale, p1.y - 2.5f * ui_scale},
+                    IM_COL32(145, 108, 28, a_bdr), std::max(1.0f, rnd - 2.0f), 0, 1.0f * ui_scale);
+
+        const ImVec2 txt_pos{x0 + (box_w - extent.x) * 0.5f, y0 + (box_h - extent.y) * 0.5f};
+        fg->AddText(font, banner_text_sz, {txt_pos.x + 2.0f * ui_scale, txt_pos.y + 2.0f * ui_scale},
+                    IM_COL32(0, 0, 0, a_shd), g_spell_banner_text);
+        fg->AddText(font, banner_text_sz, txt_pos,
+                    IM_COL32(255, 255, 255, a_txt), g_spell_banner_text);
+    }
+
     if (HasActiveToast(now_ms)) {
         const ImVec2 extent = font->CalcTextSizeA(badge_text_size, 1e9f, 0.0f, g_toast_text);
         ImVec2 origin{(io.DisplaySize.x - extent.x) * 0.5f, 18.0f * ui_scale};
@@ -1544,7 +1586,7 @@ void SoeQuickMenu_OnSdlPresent(void *sdl_window, void *sdl_renderer, float fps) 
     const uint32_t now_ms = (uint32_t)SDL_GetTicks();
     const bool turbo_on = (g_api && g_api->get_turbo_active && g_api->get_turbo_active() != 0);
     const bool hud_on = g_soe_qol.hud_widget;
-    if (!g_visible && !g_show_fps && !turbo_on && !hud_on && !HasActiveToast(now_ms)) return;
+    if (!g_visible && !g_show_fps && !turbo_on && !hud_on && !HasActiveToast(now_ms) && !HasActiveSpellBanner(now_ms)) return;
 
     SDL_Renderer *ren = static_cast<SDL_Renderer *>(sdl_renderer);
     int out_w = 0, out_h = 0;
@@ -1633,7 +1675,7 @@ void SoeQuickMenu_OnGlPresent(void *sdl_window, void *gl_context, float fps) {
     const uint32_t now_ms = (uint32_t)SDL_GetTicks();
     const bool turbo_on = (g_api && g_api->get_turbo_active && g_api->get_turbo_active() != 0);
     const bool hud_on = g_soe_qol.hud_widget;
-    if (!g_visible && !g_show_fps && !turbo_on && !hud_on && !HasActiveToast(now_ms)) return;
+    if (!g_visible && !g_show_fps && !turbo_on && !hud_on && !HasActiveToast(now_ms) && !HasActiveSpellBanner(now_ms)) return;
 
     int out_w = 0, out_h = 0;
     if (!SDL_GetWindowSizeInPixels(static_cast<SDL_Window *>(sdl_window), &out_w, &out_h) ||
@@ -1838,6 +1880,18 @@ int SoeQuickMenu_IsOpen(void) {
 
 void SoeQuickMenu_Close(void) {
     CloseMenu();
+}
+
+void SoeQuickMenu_ShowSpellBanner(const char *spell_name, int level, int is_multi_target) {
+    if (!spell_name || !spell_name[0]) return;
+    if (is_multi_target) {
+        std::snprintf(g_spell_banner_text, sizeof(g_spell_banner_text),
+                      "%s  Lv%d  (All)", spell_name, level);
+    } else {
+        std::snprintf(g_spell_banner_text, sizeof(g_spell_banner_text),
+                      "%s  Lv%d", spell_name, level);
+    }
+    g_spell_banner_until_ms = SDL_GetTicks() + 1500u;
 }
 
 } /* extern "C" */
