@@ -361,22 +361,55 @@ bool SoeQol_TriggerQuickCast(int equipped_slot) {
 }
 
 /* ── HD Rumble Read-Only State Watcher ─────────────────────────────────────
- * Captures pre-frame state in SoeQol_BeforeFrame (AFTER SoeCheats_ApplyFrame)
- * and compares in SoeQol_AfterFrame so attacks, hits taken, and Alchemy casts
- * trigger HD Rumble reliably even when Infinite Stamina, God Mode, or 99
- * Ingredients cheats are active! */
+ * Fires ONLY on:
+ *   1. Boy taking damage -> Boy's controller
+ *   2. Dog taking damage -> Dog's controller
+ *   3. Offensive Alchemy spell hitting an enemy -> Boy's controller
+ * In 2-Player Co-op mode, routes strictly to the controller owning that
+ * character (P1 vs P2 via $7E:0F42) with independent cooldowns. Zero rumble
+ * on movement, sprinting, or normal weapon swings. */
+#define SOE_RUMBLE_ENEMY_SLOTS 22 /* entity indices 2..23 ($4FE5.. stride $AE) */
+
+static bool SoeQol_IsOffensiveFormula(uint32_t id) {
+    /* True for formulas that damage/debuff enemies (excludes heals/buffs/utility). */
+    switch (id) {
+        case 0:  /* Acid Rain */
+        case 3:  /* Call Up */
+        case 4:  /* Corrosion */
+        case 5:  /* Crush */
+        case 8:  /* Double Drain */
+        case 9:  /* Drain */
+        case 12: /* Explosion */
+        case 13: /* Fireball */
+        case 14: /* Fire Power */
+        case 15: /* Flash */
+        case 17: /* Hard Ball */
+        case 19: /* Lance */
+        case 20: /* Laser */
+        case 22: /* Lightning Storm */
+        case 24: /* Nitro */
+        case 30: /* Slow Burn */
+        case 32: /* Sting */
+        case 33: /* Stop */
+            return true;
+        default:
+            return false;
+    }
+}
+
 typedef struct RumbleMonitor {
     bool     primed;
     bool     pre_valid;
     uint16_t map_id;
     uint16_t pre_boy_hp;
     uint16_t pre_dog_hp;
-    uint16_t pre_boy_chg;
-    uint16_t pre_dog_chg;
     uint32_t pre_ing_sum;
-    uint32_t pre_alch_xp;
-    uint32_t pre_alch_lv;
-    uint32_t cooldown_frames;
+    uint16_t pre_formula_xp[35];
+    uint16_t pre_formula_lv[35];
+    uint16_t pre_enemy_hp[SOE_RUMBLE_ENEMY_SLOTS];
+    uint16_t pre_enemy_flags[SOE_RUMBLE_ENEMY_SLOTS];
+    uint32_t spell_window_frames; /* >0 after offensive spell cast, awaiting impact */
+    uint32_t cooldown_frames[2];  /* independent P1 / P2 cooldowns */
 } RumbleMonitor;
 
 static RumbleMonitor s_rumble = { 0 };
@@ -405,7 +438,9 @@ void SoeQol_OnReset(void) {
     s_sprint_toggled = true;
     s_rumble.primed = false;
     s_rumble.pre_valid = false;
-    s_rumble.cooldown_frames = 0;
+    s_rumble.spell_window_frames = 0;
+    s_rumble.cooldown_frames[0] = 0;
+    s_rumble.cooldown_frames[1] = 0;
     s_coop_hooks_installed = false;
     SoeQol_InstallHooks();
 }
@@ -565,29 +600,38 @@ void SoeQol_BeforeFrame(Snes *snes) {
     /* Safety net: ensure P1 pad is never left swapped across frame boundaries. */
     if (s_p2_swapped) SoeQol_CoopRestoreP1();
 
-    /* Capture pre-frame rumble baseline AFTER SoeCheats_ApplyFrame() so rapid
-     * swings, hits, and Alchemy casts are detected even with Infinite Stamina,
-     * God Mode, or 99 Ingredients cheats enabled. */
+    /* Capture pre-frame rumble baseline AFTER SoeCheats_ApplyFrame() so Boy/Dog
+     * hits and offensive Alchemy enemy hits are detected reliably even with
+     * God Mode or 99 Ingredients cheats enabled. */
     if (snesrecomp_host_get_rumble_strength() > 0 && soe_in_gameplay(snes)) {
         const uint8_t *ram = snes->ram;
         uint16_t map_id = rd16(ram, 0x0ADBu);
         if (!s_rumble.primed || map_id != s_rumble.map_id) {
-            s_rumble.primed    = true;
-            s_rumble.pre_valid = false;
-            s_rumble.map_id    = map_id;
+            s_rumble.primed              = true;
+            s_rumble.pre_valid           = false;
+            s_rumble.map_id              = map_id;
+            s_rumble.spell_window_frames = 0;
         } else {
-            s_rumble.pre_valid   = true;
-            s_rumble.pre_boy_hp  = rd16(ram, 0x4EB3u);
-            s_rumble.pre_dog_hp  = rd16(ram, 0x4F61u);
-            s_rumble.pre_boy_chg = rd16(ram, 0x4EB7u);
-            s_rumble.pre_dog_chg = rd16(ram, 0x4F65u);
-            SoeQol_SampleAlchemyTotals(ram, &s_rumble.pre_ing_sum,
-                                       &s_rumble.pre_alch_xp,
-                                       &s_rumble.pre_alch_lv);
+            s_rumble.pre_valid  = true;
+            s_rumble.pre_boy_hp = rd16(ram, 0x4EB3u);
+            s_rumble.pre_dog_hp = rd16(ram, 0x4F61u);
+            uint32_t ing = 0;
+            for (uint32_t a = 0x22FFu; a <= 0x2314u; ++a) ing += ram[a];
+            s_rumble.pre_ing_sum = ing;
+            for (uint32_t i = 0; i < 35u; ++i) {
+                s_rumble.pre_formula_xp[i] = rd16(ram, 0x2F52u + i * 2u);
+                s_rumble.pre_formula_lv[i] = rd16(ram, 0x2F98u + i * 2u);
+            }
+            for (int e = 0; e < SOE_RUMBLE_ENEMY_SLOTS; ++e) {
+                uint32_t base = 0x4E89u + (uint32_t)(e + 2) * 0xAEu;
+                s_rumble.pre_enemy_flags[e] = rd16(ram, base + 0x10u);
+                s_rumble.pre_enemy_hp[e]    = rd16(ram, base + 0x2Au);
+            }
         }
     } else {
-        s_rumble.primed    = false;
-        s_rumble.pre_valid = false;
+        s_rumble.primed              = false;
+        s_rumble.pre_valid           = false;
+        s_rumble.spell_window_frames = 0;
     }
 
     /* Faster Weapon Charge (Off / 2x Speed / Instant Max).
@@ -648,56 +692,91 @@ void SoeQol_AfterFrame(Snes *snes) {
     }
 
     const uint8_t *ram = snes->ram;
-    uint16_t map_id  = rd16(ram, 0x0ADBu);
+    uint16_t map_id = rd16(ram, 0x0ADBu);
     if (map_id != s_rumble.map_id) {
-        s_rumble.map_id    = map_id;
-        s_rumble.pre_valid = false;
+        s_rumble.map_id              = map_id;
+        s_rumble.pre_valid           = false;
+        s_rumble.spell_window_frames = 0;
         return;
     }
 
-    uint16_t boy_hp  = rd16(ram, 0x4EB3u);
-    uint16_t dog_hp  = rd16(ram, 0x4F61u);
-    uint16_t boy_chg = rd16(ram, 0x4EB7u);
-    uint16_t dog_chg = rd16(ram, 0x4F65u);
-    uint32_t ing_sum = 0, alch_xp = 0, alch_lv = 0;
-    SoeQol_SampleAlchemyTotals(ram, &ing_sum, &alch_xp, &alch_lv);
+    if (s_rumble.cooldown_frames[0] > 0) s_rumble.cooldown_frames[0]--;
+    if (s_rumble.cooldown_frames[1] > 0) s_rumble.cooldown_frames[1]--;
+    if (s_rumble.spell_window_frames > 0) s_rumble.spell_window_frames--;
 
-    if (s_rumble.cooldown_frames > 0) s_rumble.cooldown_frames--;
+    /* Determine which physical controller owns Boy and which owns Dog.
+     * In 1P mode both route to P1 (0). In 2P Co-op, each character rumbles
+     * ONLY the controller currently piloting that character. */
+    int boy_player = 0;
+    int dog_player = 0;
+    if (g_soe_qol.coop_2p) {
+        bool dog_is_p1 = (rd16(ram, 0x0F42u) == 0x4F37u);
+        boy_player = dog_is_p1 ? 1 : 0;
+        dog_player = dog_is_p1 ? 0 : 1;
+    }
 
-    if (s_rumble.cooldown_frames == 0) {
-        /* 1. Boy took damage */
-        if (boy_hp < s_rumble.pre_boy_hp && s_rumble.pre_boy_hp <= 999u) {
-            uint16_t dmg = (uint16_t)(s_rumble.pre_boy_hp - boy_hp);
-            float heavy = (dmg >= 25u) ? 0.95f : 0.75f;
-            snesrecomp_host_trigger_rumble(heavy, 0.60f, dmg >= 25u ? 200u : 140u);
-            s_rumble.cooldown_frames = 8;
+    /* Detect offensive Alchemy spell cast to arm the enemy-hit impact window. */
+    bool offensive_cast = false;
+    bool any_formula_xp_changed = false;
+    for (uint32_t i = 0; i < 35u; ++i) {
+        uint16_t xp = rd16(ram, 0x2F52u + i * 2u);
+        uint16_t lv = rd16(ram, 0x2F98u + i * 2u);
+        if (xp != s_rumble.pre_formula_xp[i] || lv > s_rumble.pre_formula_lv[i]) {
+            any_formula_xp_changed = true;
+            if (SoeQol_IsOffensiveFormula(i)) {
+                offensive_cast = true;
+            }
         }
-        /* 2. Dog took damage */
-        else if (dog_hp < s_rumble.pre_dog_hp && s_rumble.pre_dog_hp <= 999u) {
-            snesrecomp_host_trigger_rumble(0.60f, 0.48f, 125u);
-            s_rumble.cooldown_frames = 8;
+    }
+    if (!any_formula_xp_changed) {
+        /* Fallback for Lv9 maxed offensive spells (no XP change, only ingredients drop). */
+        uint32_t ing = 0;
+        for (uint32_t a = 0x22FFu; a <= 0x2314u; ++a) ing += ram[a];
+        if (ing < s_rumble.pre_ing_sum) {
+            offensive_cast = true;
         }
-        /* 3. Alchemy spell cast / landed (ingredient spent, XP gained, or level up) */
-        else if (ing_sum < s_rumble.pre_ing_sum ||
-                 alch_xp > s_rumble.pre_alch_xp ||
-                 alch_lv > s_rumble.pre_alch_lv) {
-            snesrecomp_host_trigger_rumble(0.68f, 0.82f, 185u);
-            s_rumble.cooldown_frames = 10;
+    }
+    if (offensive_cast) {
+        s_rumble.spell_window_frames = 220; /* ~3.6s covers Crush/Fireball/Nitro/Storm */
+    }
+
+    /* 1. Boy took damage -> rumble Boy's controller ONLY */
+    uint16_t boy_hp = rd16(ram, 0x4EB3u);
+    if (boy_hp < s_rumble.pre_boy_hp && s_rumble.pre_boy_hp <= 999u &&
+        s_rumble.cooldown_frames[boy_player] == 0) {
+        uint16_t dmg = (uint16_t)(s_rumble.pre_boy_hp - boy_hp);
+        float heavy = (dmg >= 25u) ? 0.95f : 0.75f;
+        snesrecomp_host_trigger_rumble_player(boy_player, heavy, 0.58f, dmg >= 25u ? 200u : 140u);
+        s_rumble.cooldown_frames[boy_player] = 10;
+    }
+
+    /* 2. Dog took damage -> rumble Dog's controller ONLY */
+    uint16_t dog_hp = rd16(ram, 0x4F61u);
+    if (dog_hp < s_rumble.pre_dog_hp && s_rumble.pre_dog_hp <= 999u &&
+        s_rumble.cooldown_frames[dog_player] == 0) {
+        uint16_t dmg = (uint16_t)(s_rumble.pre_dog_hp - dog_hp);
+        float heavy = (dmg >= 25u) ? 0.90f : 0.68f;
+        snesrecomp_host_trigger_rumble_player(dog_player, heavy, 0.52f, dmg >= 25u ? 190u : 135u);
+        s_rumble.cooldown_frames[dog_player] = 10;
+    }
+
+    /* 3. Offensive Alchemy spell hit an enemy -> rumble Boy's controller ONLY */
+    if (s_rumble.spell_window_frames > 0 && s_rumble.cooldown_frames[boy_player] == 0) {
+        bool enemy_hit = false;
+        for (int e = 0; e < SOE_RUMBLE_ENEMY_SLOTS; ++e) {
+            uint32_t base = 0x4E89u + (uint32_t)(e + 2) * 0xAEu;
+            uint16_t flags = rd16(ram, base + 0x10u);
+            uint16_t hp    = rd16(ram, base + 0x2Au);
+            uint16_t pre_hp = s_rumble.pre_enemy_hp[e];
+            if (s_rumble.pre_enemy_flags[e] != 0 && flags != 0 &&
+                pre_hp > 0 && pre_hp <= 30000u && hp < pre_hp) {
+                enemy_hit = true;
+                break;
+            }
         }
-        /* 4. Charged weapon release (Lv1 >= 0x800, Lv2 >= 0xC00, Lv3 >= 0xF00) */
-        else if (s_rumble.pre_boy_chg >= 0x0780u && boy_chg < 0x0400u) {
-            bool lv3 = (s_rumble.pre_boy_chg >= 0x0F00u);
-            snesrecomp_host_trigger_rumble(lv3 ? 0.95f : 0.72f, lv3 ? 0.72f : 0.48f, lv3 ? 175u : 120u);
-            s_rumble.cooldown_frames = 6;
-        } else if (s_rumble.pre_dog_chg >= 0x0780u && dog_chg < 0x0400u) {
-            snesrecomp_host_trigger_rumble(0.65f, 0.45f, 115u);
-            s_rumble.cooldown_frames = 6;
-        }
-        /* 5. Normal weapon swing / Dog bite release */
-        else if ((s_rumble.pre_boy_chg >= 0x03E0u && boy_chg < 0x0200u) ||
-                 (s_rumble.pre_dog_chg >= 0x03E0u && dog_chg < 0x0200u)) {
-            snesrecomp_host_trigger_rumble(0.38f, 0.42f, 80u);
-            s_rumble.cooldown_frames = 5;
+        if (enemy_hit) {
+            snesrecomp_host_trigger_rumble_player(boy_player, 0.74f, 0.86f, 180u);
+            s_rumble.cooldown_frames[boy_player] = 12;
         }
     }
 }

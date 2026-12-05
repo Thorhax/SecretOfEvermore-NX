@@ -115,7 +115,7 @@ index 60804fc..9e0b17b 100644
 +
  #endif /* SNESRECOMP_BEAM_FRAME_DRIVER_H */
 diff --git a/runner/src/common_rtl.c b/runner/src/common_rtl.c
-index 8a0b04d..c34c9cb 100644
+index 8a0b04d..5e40b76 100644
 --- a/runner/src/common_rtl.c
 +++ b/runner/src/common_rtl.c
 @@ -260,7 +260,11 @@ void rtl_apu_restore_pacing(uint64_t frame_start_master, uint8_t frame_time_vali
@@ -189,7 +189,23 @@ index 8a0b04d..c34c9cb 100644
    ++s_state_generation;
    return true;
  }
-@@ -2285,6 +2319,14 @@ void RtlSetAudioOutputRate(int freq) {
+@@ -2239,6 +2273,7 @@ static int16 s_render_hold_r;      /* interpolation partner across calls       *
+ static int s_render_starved;       /* in a starvation episode (drives fade-in) */
+ static int s_render_fade_pos;      /* fade-in progress, carried across calls   */
+ static double s_render_occ_ema = -1.0; /* burst-filtered occupancy, -1 = unset */
++static double s_render_ff_rate = 1.0;  /* smooth fast-forward resampling ratio */
+ static bool s_render_priming = true;
+ static int s_render_fade_out;
+ 
+@@ -2249,6 +2284,7 @@ static int s_render_fade_out;
+ static void rtl_reset_audio_delivery(void) {
+   s_render_phase = 0;
+   s_render_occ_ema = -1.0;
++  s_render_ff_rate = 1.0;
+   s_render_priming = true;
+   s_render_starved = 1;
+   s_render_fade_pos = 0;
+@@ -2285,6 +2321,14 @@ void RtlSetAudioOutputRate(int freq) {
      s_render_output_rate = (double)freq;
  }
  
@@ -204,6 +220,62 @@ index 8a0b04d..c34c9cb 100644
  /* Accessor for other consumers that must resample onto the same device rate
   * as rtl_render_native (e.g. msu1_mix's 44.1 kHz track -> device-rate
   * conversion in snes/msu1.c). Declared extern locally there rather than
+@@ -2310,18 +2354,43 @@ static void rtl_render_native(Dsp *dsp, int16 *out, int frames) {
+     s_render_fade_pos = 0;
+   }
+ 
+-  /* Servo: steer ring occupancy toward the target cushion, on top of the fixed
+-   * native->device rate conversion. */
+-  if (s_render_occ_ema < 0.0) s_render_occ_ema = (double)available;
+-  else s_render_occ_ema += RTL_AUDIO_OCC_EMA *
+-                           ((double)available - s_render_occ_ema);
+-  double err = (s_render_occ_ema - (double)RTL_AUDIO_TARGET_NATIVES) /
+-               (double)RTL_AUDIO_TARGET_NATIVES;
+-  double servo = 1.0 + RTL_AUDIO_SERVO_GAIN * err;
+-  if (servo > 1.0 + RTL_AUDIO_SERVO_MAX) servo = 1.0 + RTL_AUDIO_SERVO_MAX;
+-  if (servo < 1.0 - RTL_AUDIO_SERVO_MAX) servo = 1.0 - RTL_AUDIO_SERVO_MAX;
+-  /* Natives to advance per output frame: the rate ratio, trimmed by the servo. */
+-  double ratio = (RTL_AUDIO_NATIVE_RATE / s_render_output_rate) * servo;
++  double ratio;
++  if (g_audio_fast_forward) {
++    /* During Fast-Forward (2x/3x/Max), dynamically speed up resampling to match
++     * the guest's actual production rate so the DSP ring never overflows and
++     * drops mid-waveform chunks (eliminating harsh fast-forward static). */
++    if (available > DSP_SAMPLE_RING - 1024u) {
++      /* Uncapped Max (>4x) safety trim with smooth continuity crossfade. */
++      uint32_t dropped = dsp_trimSamples(dsp, RTL_AUDIO_TARGET_NATIVES);
++      if (dropped != 0) {
++        available = dsp_available(dsp);
++        g_audio_recovery_anchor_l = g_audio_last_output_l;
++        g_audio_recovery_anchor_r = g_audio_last_output_r;
++        g_audio_recovery_remaining = RTL_AUDIO_RECOVERY_RAMP;
++      }
++    }
++    double excess = (double)available - (double)RTL_AUDIO_TARGET_NATIVES;
++    double target_ff = 1.0 + excess / 1400.0;
++    if (target_ff < 1.0) target_ff = 1.0;
++    if (target_ff > 4.0) target_ff = 4.0;
++    s_render_ff_rate += 0.18 * (target_ff - s_render_ff_rate);
++    s_render_occ_ema = (double)available;
++    ratio = (RTL_AUDIO_NATIVE_RATE / s_render_output_rate) * s_render_ff_rate;
++  } else {
++    s_render_ff_rate = 1.0;
++    /* Servo: steer ring occupancy toward the target cushion, on top of the fixed
++     * native->device rate conversion. */
++    if (s_render_occ_ema < 0.0) s_render_occ_ema = (double)available;
++    else s_render_occ_ema += RTL_AUDIO_OCC_EMA *
++                             ((double)available - s_render_occ_ema);
++    double err = (s_render_occ_ema - (double)RTL_AUDIO_TARGET_NATIVES) /
++                 (double)RTL_AUDIO_TARGET_NATIVES;
++    double servo = 1.0 + RTL_AUDIO_SERVO_GAIN * err;
++    if (servo > 1.0 + RTL_AUDIO_SERVO_MAX) servo = 1.0 + RTL_AUDIO_SERVO_MAX;
++    if (servo < 1.0 - RTL_AUDIO_SERVO_MAX) servo = 1.0 - RTL_AUDIO_SERVO_MAX;
++    /* Natives to advance per output frame: the rate ratio, trimmed by the servo. */
++    ratio = (RTL_AUDIO_NATIVE_RATE / s_render_output_rate) * servo;
++  }
+ 
+   /* Natives spanned by this request, including the carried phase. The last
+    * output frame interpolates between floor(pos) and floor(pos)+1, so one
 diff --git a/runner/src/common_rtl.h b/runner/src/common_rtl.h
 index 1b13e0c..20af77c 100644
 --- a/runner/src/common_rtl.h
@@ -300,7 +372,7 @@ index f9b1e26..11141d5 100644
  
  /* Generated host-C control flow has no runtime PC offset. Its generated RTI
 diff --git a/runner/src/desktop/config.h b/runner/src/desktop/config.h
-index af56ff1..80513b3 100644
+index af56ff1..d80b93b 100644
 --- a/runner/src/desktop/config.h
 +++ b/runner/src/desktop/config.h
 @@ -129,6 +129,28 @@ typedef struct Config {
@@ -310,7 +382,7 @@ index af56ff1..80513b3 100644
 +  bool integer_scale;
 +  int scanlines;           /* 0=Off, 1=Light, 2=Medium, 3=Strong */
 +  int fast_forward_speed;  /* 2=2x, 3=3x, 0=Max */
-+  bool zr_fast_forward;    /* Hold ZR / R2 for fast-forward */
++  int zr_fast_forward;     /* 0=Off, 1=Hold ZR/R2, 2=Toggle ZR/R2 */
 +  int select_shortcut;     /* 0=Off, 1=ZL/L2, 2=L3, 3=R3 -> mirrors Select */
 +  int audio_interp;        /* 0=SNES Gaussian, 1=Linear, 2=Cubic */
 +  int stereo_width;        /* 0=Mono, 60=Narrow, 100=Normal, 140=Wide */
@@ -348,7 +420,7 @@ index d1f6893..65d426b 100644
  #include <pthread.h>
  #include <stdlib.h>
 diff --git a/runner/src/desktop/host_main.c b/runner/src/desktop/host_main.c
-index 397127b..1d1cb03 100644
+index 397127b..743b3cf 100644
 --- a/runner/src/desktop/host_main.c
 +++ b/runner/src/desktop/host_main.c
 @@ -21,6 +21,9 @@
@@ -387,7 +459,7 @@ index 397127b..1d1cb03 100644
  static uint8 g_current_window_scale;
  static uint32 g_input_state;
  /* Gamepad-driven SNES controller bits, kept separate from g_input_state
-@@ -431,11 +437,165 @@ static GamepadInfo g_gamepad[2];
+@@ -431,11 +437,191 @@ static GamepadInfo g_gamepad[2];
  
  extern Snes *g_snes;
  
@@ -426,68 +498,89 @@ index 397127b..1d1cb03 100644
 +
 +/* ── Cross-platform HD Rumble & P2 helpers ───────────────────────────────── */
 +#if defined(__SWITCH__)
-+static bool g_sw_vib_init = false;
++typedef struct SwitchVibSlot {
++  bool initialized;
++  u32  last_style;
++  HidVibrationDeviceHandle fullkey[2];
++  HidVibrationDeviceHandle joydual[2];
++  HidVibrationDeviceHandle joyleft[1];
++  HidVibrationDeviceHandle joyright[1];
++  uint32_t end_ms;
++} SwitchVibSlot;
++
++static bool g_sw_vib_hh_init = false;
 +static HidVibrationDeviceHandle g_sw_vib_handheld[2];
-+static HidVibrationDeviceHandle g_sw_vib_fullkey[2];
-+static HidVibrationDeviceHandle g_sw_vib_joydual[2];
-+static HidVibrationDeviceHandle g_sw_vib_joyleft[1];
-+static HidVibrationDeviceHandle g_sw_vib_joyright[1];
-+static u32 g_sw_vib_last_style_no1 = 0;
-+static uint32_t g_sw_vib_end_ms = 0;
++static SwitchVibSlot g_sw_vib[2];
 +
-+static void SwitchRumbleInit(void) {
-+  u32 style_no1 = hidGetNpadStyleSet(HidNpadIdType_No1);
-+  if (g_sw_vib_init && style_no1 == g_sw_vib_last_style_no1) return;
++static void SwitchRumbleInitPlayer(int p) {
++  if (p < 0 || p > 1) return;
++  HidNpadIdType npad = (p == 0) ? HidNpadIdType_No1 : HidNpadIdType_No2;
++  u32 style = hidGetNpadStyleSet(npad);
++  if (p == 0 && !g_sw_vib_hh_init) {
++    hidInitializeVibrationDevices(g_sw_vib_handheld, 2, HidNpadIdType_Handheld,
++                                  HidNpadStyleTag_NpadHandheld);
++    g_sw_vib_hh_init = true;
++  }
++  SwitchVibSlot *slot = &g_sw_vib[p];
++  if (slot->initialized && style == slot->last_style) return;
 +  /* libnx requires a SINGLE HidNpadStyleTag per call (combined bitmasks fail!).
-+   * Initialize every supported style separately and re-init whenever Npad1's
-+   * connected controller style changes (dock/undock or Pro/Joy-Con swap). */
-+  hidInitializeVibrationDevices(g_sw_vib_handheld, 2, HidNpadIdType_Handheld,
-+                                HidNpadStyleTag_NpadHandheld);
-+  hidInitializeVibrationDevices(g_sw_vib_fullkey, 2, HidNpadIdType_No1,
-+                                HidNpadStyleTag_NpadFullKey);
-+  hidInitializeVibrationDevices(g_sw_vib_joydual, 2, HidNpadIdType_No1,
-+                                HidNpadStyleTag_NpadJoyDual);
-+  hidInitializeVibrationDevices(g_sw_vib_joyleft, 1, HidNpadIdType_No1,
-+                                HidNpadStyleTag_NpadJoyLeft);
-+  hidInitializeVibrationDevices(g_sw_vib_joyright, 1, HidNpadIdType_No1,
-+                                HidNpadStyleTag_NpadJoyRight);
-+  g_sw_vib_last_style_no1 = style_no1;
-+  g_sw_vib_init = true;
++   * Initialize every supported style separately for this player's Npad ID and
++   * re-init whenever its connected controller style changes. */
++  hidInitializeVibrationDevices(slot->fullkey, 2, npad, HidNpadStyleTag_NpadFullKey);
++  hidInitializeVibrationDevices(slot->joydual, 2, npad, HidNpadStyleTag_NpadJoyDual);
++  hidInitializeVibrationDevices(slot->joyleft, 1, npad, HidNpadStyleTag_NpadJoyLeft);
++  hidInitializeVibrationDevices(slot->joyright, 1, npad, HidNpadStyleTag_NpadJoyRight);
++  slot->last_style = style;
++  slot->initialized = true;
 +}
 +
-+static void SwitchRumbleSendAll(const HidVibrationValue v[2]) {
-+  u32 style_hh  = hidGetNpadStyleSet(HidNpadIdType_Handheld);
-+  u32 style_no1 = hidGetNpadStyleSet(HidNpadIdType_No1);
-+  if (style_hh & HidNpadStyleTag_NpadHandheld) {
-+    hidSendVibrationValues(g_sw_vib_handheld, v, 2);
++static void SwitchRumbleSendPlayer(int p, const HidVibrationValue v[2]) {
++  if (p < 0 || p > 1) return;
++  HidNpadIdType npad = (p == 0) ? HidNpadIdType_No1 : HidNpadIdType_No2;
++  if (p == 0 && g_sw_vib_hh_init) {
++    u32 style_hh = hidGetNpadStyleSet(HidNpadIdType_Handheld);
++    if (style_hh & HidNpadStyleTag_NpadHandheld) {
++      hidSendVibrationValues(g_sw_vib_handheld, v, 2);
++    }
 +  }
-+  if (style_no1 & HidNpadStyleTag_NpadFullKey) {
-+    hidSendVibrationValues(g_sw_vib_fullkey, v, 2);
++  SwitchVibSlot *slot = &g_sw_vib[p];
++  if (!slot->initialized) return;
++  u32 style = hidGetNpadStyleSet(npad);
++  if (style & HidNpadStyleTag_NpadFullKey) {
++    hidSendVibrationValues(slot->fullkey, v, 2);
 +  }
-+  if (style_no1 & HidNpadStyleTag_NpadJoyDual) {
-+    hidSendVibrationValues(g_sw_vib_joydual, v, 2);
++  if (style & HidNpadStyleTag_NpadJoyDual) {
++    hidSendVibrationValues(slot->joydual, v, 2);
 +  }
-+  if (style_no1 & HidNpadStyleTag_NpadJoyLeft) {
-+    hidSendVibrationValues(g_sw_vib_joyleft, v, 1);
++  if (style & HidNpadStyleTag_NpadJoyLeft) {
++    hidSendVibrationValues(slot->joyleft, v, 1);
 +  }
-+  if (style_no1 & HidNpadStyleTag_NpadJoyRight) {
-+    hidSendVibrationValues(g_sw_vib_joyright, v, 1);
++  if (style & HidNpadStyleTag_NpadJoyRight) {
++    hidSendVibrationValues(slot->joyright, v, 1);
 +  }
 +}
 +
-+static void HostRumbleStop(void) {
-+  if (!g_sw_vib_init) return;
++static void HostRumbleStopPlayer(int p) {
++  if (p < 0 || p > 1) return;
 +  HidVibrationValue zero[2];
 +  memset(zero, 0, sizeof(zero));
 +  zero[0].freq_low = 160.0f; zero[0].freq_high = 320.0f;
 +  zero[1].freq_low = 160.0f; zero[1].freq_high = 320.0f;
-+  SwitchRumbleSendAll(zero);
-+  g_sw_vib_end_ms = 0;
++  SwitchRumbleSendPlayer(p, zero);
++  g_sw_vib[p].end_ms = 0;
++}
++
++static void HostRumbleStop(void) {
++  HostRumbleStopPlayer(0);
++  HostRumbleStopPlayer(1);
 +}
 +
 +static void HostRumbleTick(void) {
-+  if (g_sw_vib_end_ms != 0 && (int32_t)(SDL_GetTicks() - g_sw_vib_end_ms) >= 0) {
-+    HostRumbleStop();
++  uint32_t now = SDL_GetTicks();
++  for (int p = 0; p < 2; ++p) {
++    if (g_sw_vib[p].end_ms != 0 && (int32_t)(now - g_sw_vib[p].end_ms) >= 0) {
++      HostRumbleStopPlayer(p);
++    }
 +  }
 +}
 +#else
@@ -505,7 +598,8 @@ index 397127b..1d1cb03 100644
 +static void HostRumbleTick(void) {}
 +#endif
 +
-+void snesrecomp_host_trigger_rumble(float low, float high, uint32_t duration_ms) {
++void snesrecomp_host_trigger_rumble_player(int player_idx, float low, float high, uint32_t duration_ms) {
++  if (player_idx < 0 || player_idx > 1) player_idx = 0;
 +  if (g_config.rumble_strength <= 0 || duration_ms == 0) return;
 +  if (low < 0.0f) low = 0.0f; if (low > 1.0f) low = 1.0f;
 +  if (high < 0.0f) high = 0.0f; if (high > 1.0f) high = 1.0f;
@@ -514,26 +608,30 @@ index 397127b..1d1cb03 100644
 +  high *= scale;
 +  if (duration_ms > 800) duration_ms = 800;
 +#if defined(__SWITCH__)
-+  SwitchRumbleInit();
++  SwitchRumbleInitPlayer(player_idx);
 +  HidVibrationValue v[2];
 +  memset(v, 0, sizeof(v));
 +  v[0].amp_low  = low;  v[0].freq_low  = 160.0f;
 +  v[0].amp_high = high; v[0].freq_high = 320.0f;
 +  v[1] = v[0];
-+  SwitchRumbleSendAll(v);
++  SwitchRumbleSendPlayer(player_idx, v);
 +  uint32_t end_ms = SDL_GetTicks() + duration_ms;
-+  g_sw_vib_end_ms = end_ms ? end_ms : 1;
++  g_sw_vib[player_idx].end_ms = end_ms ? end_ms : 1;
 +#else
 +  Uint16 lo16 = (Uint16)(low * 65535.0f);
 +  Uint16 hi16 = (Uint16)(high * 65535.0f);
-+  if (g_gamepad[0].controller) {
++  if (g_gamepad[player_idx].controller) {
 +#if SNESRECOMP_SDL3
-+    SDL_RumbleGamepad(g_gamepad[0].controller, lo16, hi16, duration_ms);
++    SDL_RumbleGamepad(g_gamepad[player_idx].controller, lo16, hi16, duration_ms);
 +#else
-+    SDL_GameControllerRumble(g_gamepad[0].controller, lo16, hi16, duration_ms);
++    SDL_GameControllerRumble(g_gamepad[player_idx].controller, lo16, hi16, duration_ms);
 +#endif
 +  }
 +#endif
++}
++
++void snesrecomp_host_trigger_rumble(float low, float high, uint32_t duration_ms) {
++  snesrecomp_host_trigger_rumble_player(0, low, high, duration_ms);
 +}
 +
 +uint32_t snesrecomp_host_get_p2_pad(void) {
@@ -553,7 +651,7 @@ index 397127b..1d1cb03 100644
  /* Presentation frame blending (config.ini [Graphics] FrameBlend, the
   * launcher's Display checkbox): each presented frame averaged with the
   * previous one, so alternate-frame flicker "transparency" reads as steady
-@@ -505,7 +665,7 @@ static void RendererEnumerate(void) {
+@@ -505,7 +691,7 @@ static void RendererEnumerate(void) {
    snprintf(g_renderer_id[0], kRendererNameMax, "auto");
    snprintf(g_renderer_label[0], kRendererNameMax, "Auto");
    g_renderer_count = 1;
@@ -562,7 +660,7 @@ index 397127b..1d1cb03 100644
    snprintf(g_renderer_id[1], kRendererNameMax, "opengl");
    snprintf(g_renderer_label[1], kRendererNameMax, "OpenGL");
    g_renderer_count = 2;
-@@ -964,7 +1124,8 @@ static uint32 TickScript(void) {
+@@ -964,7 +1150,8 @@ static uint32 TickScript(void) {
      } else if (e->mask & kScriptDump) {
        ScriptDump(e->dump_tag, frame);
      } else if (e->mask & kScriptTurbo) {
@@ -572,7 +670,7 @@ index 397127b..1d1cb03 100644
        fprintf(stderr, "script f=%u turbo %s\n", frame, g_turbo ? "on" : "off");
      } else {
        fprintf(stderr, "script f=%u quit\n", frame);
-@@ -1141,9 +1302,12 @@ static void RunaheadCapture(void *context, int for_picture) {
+@@ -1141,9 +1328,12 @@ static void RunaheadCapture(void *context, int for_picture) {
  
  /* Snapshots and their thumbnails share the same completed raster boundary. */
  static void NoteStateFrame(void) {
@@ -587,7 +685,7 @@ index 397127b..1d1cb03 100644
      snes_rewind_note_framebuffer((const uint32_t *)g_ppu->renderBuffer, width, g_snes_height);
    }
    snes_rewind_note_frame();
-@@ -1464,6 +1628,7 @@ static bool HandleDeviceEvent(const SDL_Event *event) {
+@@ -1464,6 +1654,7 @@ static bool HandleDeviceEvent(const SDL_Event *event) {
    case SDL_CONTROLLERDEVICEREMOVED:
      gi = GetGamepadInfo(SNESRECOMP_SDL_EVENT_DEVICE(*event));
      if (gi) {
@@ -595,7 +693,7 @@ index 397127b..1d1cb03 100644
        memset(gi, 0, sizeof(GamepadInfo));
        gi->joystick_id = -1;
      }
-@@ -1529,6 +1694,12 @@ static bool HandleDeviceEvent(const SDL_Event *event) {
+@@ -1529,6 +1720,12 @@ static bool HandleDeviceEvent(const SDL_Event *event) {
  static bool g_overlay_modal;
  static void SetAudioPaused(bool paused);
  static void ResetAudioTimeline(void);
@@ -608,7 +706,7 @@ index 397127b..1d1cb03 100644
  
  /* Buttons still held when a panel closed, masked from the guest until each
   * is released. The button that closed the panel must not also act in the
-@@ -1573,6 +1744,59 @@ static void PumpOverlayEvents(bool *running, void (*key_down)(int key, int repea
+@@ -1573,6 +1770,59 @@ static void PumpOverlayEvents(bool *running, void (*key_down)(int key, int repea
      case SDL_KEYUP:
        HandleInput(SNESRECOMP_SDL_EVENT_KEY(event), SNESRECOMP_SDL_EVENT_MOD(event), false);
        break;
@@ -668,7 +766,7 @@ index 397127b..1d1cb03 100644
      default:
        break;
      }
-@@ -1926,7 +2150,9 @@ static void RewindKeyDown(int key, int repeat) {
+@@ -1926,7 +2176,9 @@ static void RewindKeyDown(int key, int repeat) {
   * ports: Left/Right scrub (hold to keep scrubbing), Enter or Space commits,
   * Escape cancels, and the pad mirrors them. */
  static void RunRewindLoop(bool *running) {
@@ -679,7 +777,7 @@ index 397127b..1d1cb03 100644
    uint32 held_dir = 0;
    uint32 held_since = 0, last_repeat = 0;
    unsigned frames = 0;
-@@ -1935,7 +2161,22 @@ static void RunRewindLoop(bool *running) {
+@@ -1935,7 +2187,22 @@ static void RunRewindLoop(bool *running) {
    g_overlay_modal = true;
    SetAudioPaused(true);
    while (snes_rewind_is_open() && *running) {
@@ -702,7 +800,7 @@ index 397127b..1d1cb03 100644
      if (!*running)
        snes_rewind_close();
      OverlaySelftestPadTick(frames);
-@@ -1992,9 +2233,20 @@ static _Thread_local unsigned g_apu_lock_depth;
+@@ -1992,9 +2259,20 @@ static _Thread_local unsigned g_apu_lock_depth;
  static _Thread_local bool g_audio_consumer_stalled;
  static _Thread_local uint64_t g_audio_stalled_callback;
  static uint64_t g_audio_callback_count;  /* protected by g_audio_mutex */
@@ -725,7 +823,7 @@ index 397127b..1d1cb03 100644
  #if SNESRECOMP_SDL3
  /* SDL3 replaced the pull callback with an SDL_AudioStream the app pushes into,
   * so the mixer needs a scratch buffer sized to whatever the stream asks for. */
-@@ -2033,6 +2285,7 @@ void RtlApuUnlock(void) {
+@@ -2033,6 +2311,7 @@ void RtlApuUnlock(void) {
       * Let the device drain it before the bounded ring overflows. Always
       * release the mutex while waiting, and stop waiting if the device stalls. */
      double limit = MonotonicSeconds() + 0.25;
@@ -733,7 +831,7 @@ index 397127b..1d1cb03 100644
      while (dsp_available(g_snes->apu->dsp) > HOST_AUDIO_HIGH_WATER) {
        SDL_UnlockMutex(g_audio_mutex);
        SDL_Delay(1);
-@@ -2046,6 +2299,7 @@ void RtlApuUnlock(void) {
+@@ -2046,6 +2325,7 @@ void RtlApuUnlock(void) {
          break;
        }
      }
@@ -741,7 +839,7 @@ index 397127b..1d1cb03 100644
    }
    SDL_UnlockMutex(g_audio_mutex);
  }
-@@ -2072,6 +2326,20 @@ static void FillAudioBuffer(Uint8 *stream, int len) {
+@@ -2072,6 +2352,20 @@ static void FillAudioBuffer(Uint8 *stream, int len) {
        } else {
          g_audio_primed = true;
          RtlRenderAudio((int16 *)g_audiobuffer, g_frames_per_block, g_audio_channels);
@@ -762,7 +860,7 @@ index 397127b..1d1cb03 100644
          if (dsp_available(g_snes->apu->dsp) < 4)
            g_audio_primed = false;
        }
-@@ -2139,8 +2407,542 @@ static void SetAudioPaused(bool paused) {
+@@ -2139,8 +2433,544 @@ static void SetAudioPaused(bool paused) {
  
  static SDL_Renderer *g_renderer;
  static SDL_Texture *g_texture;
@@ -1069,11 +1167,13 @@ index 397127b..1d1cb03 100644
 +}
 +
 +static int HostOverlay_GetZrFastForward(void) {
-+  return g_config.zr_fast_forward ? 1 : 0;
++  return g_config.zr_fast_forward;
 +}
 +
-+static void HostOverlay_SetZrFastForward(int enabled) {
-+  g_config.zr_fast_forward = enabled != 0;
++static void HostOverlay_SetZrFastForward(int mode) {
++  if (mode < 0) mode = 0;
++  if (mode > 2) mode = 2;
++  g_config.zr_fast_forward = mode;
 +  WriteConfigFile(g_active_config_file);
 +}
 +
@@ -1305,7 +1405,7 @@ index 397127b..1d1cb03 100644
  
  static bool SdlRenderer_Init(SDL_Window *window) {
    (void)window;
-@@ -2178,10 +2980,19 @@ static bool SdlRenderer_Init(SDL_Window *window) {
+@@ -2178,10 +3008,19 @@ static bool SdlRenderer_Init(SDL_Window *window) {
    /* SDL3 sets filtering per-texture rather than through the global
     * SDL_HINT_RENDER_SCALE_QUALITY hint, so this must follow texture creation. */
    snesrecomp_sdl_set_texture_linear(g_texture, g_config.linear_filtering);
@@ -1325,7 +1425,7 @@ index 397127b..1d1cb03 100644
    SDL_DestroyTexture(g_texture);
    SDL_DestroyRenderer(g_renderer);
  }
-@@ -2211,7 +3022,7 @@ static void SdlRenderer_BeginDraw(int width, int height, uint8 **pixels, int *pi
+@@ -2211,7 +3050,7 @@ static void SdlRenderer_BeginDraw(int width, int height, uint8 **pixels, int *pi
    SnesDisplayViewport viewport;
    SnesDisplayAspect_ComputeViewport(width, height, output_width, output_height,
                                      SnesDisplayAspect_Clamp(g_config.display_aspect),
@@ -1334,7 +1434,7 @@ index 397127b..1d1cb03 100644
    if (g_game->compute_viewport)
      g_game->compute_viewport(width, height, output_width, output_height, &viewport);
    g_sdl_present_rect.x = viewport.x;
-@@ -2229,11 +3040,23 @@ static void SdlRenderer_BeginDraw(int width, int height, uint8 **pixels, int *pi
+@@ -2229,11 +3068,23 @@ static void SdlRenderer_BeginDraw(int width, int height, uint8 **pixels, int *pi
  }
  
  static void SdlRenderer_EndDraw(void) {
@@ -1358,7 +1458,7 @@ index 397127b..1d1cb03 100644
    SDL_RenderPresent(g_renderer);
  }
  
-@@ -2450,6 +3273,311 @@ static int FindRomBesideExe(char *out, size_t cap) {
+@@ -2450,6 +3301,311 @@ static int FindRomBesideExe(char *out, size_t cap) {
    return 0;
  }
  
@@ -1670,7 +1770,7 @@ index 397127b..1d1cb03 100644
  /* ── main ─────────────────────────────────────────────────────────────────── */
  
  /* ── The launcher, before boot and mid-game ──────────────────────────────── */
-@@ -2604,10 +3732,16 @@ static void LauncherSeed(RecompLauncherCSettings *ls, RecompLauncherCGameInfo *g
+@@ -2604,10 +3760,16 @@ static void LauncherSeed(RecompLauncherCSettings *ls, RecompLauncherCGameInfo *g
     * row that does nothing is worse than no row. */
  #if defined(SNESRECOMP_HOST_HAS_BLEND)
    gi->has_frame_blend  = 1;
@@ -1688,7 +1788,7 @@ index 397127b..1d1cb03 100644
    if (game->aspect_labels && game->num_aspect_labels > 0) {
      /* A port that rasterizes its own field owns the choices and the
       * meaning of the index; this host only carries them to the row. */
-@@ -2623,7 +3757,11 @@ static void LauncherSeed(RecompLauncherCSettings *ls, RecompLauncherCGameInfo *g
+@@ -2623,7 +3785,11 @@ static void LauncherSeed(RecompLauncherCSettings *ls, RecompLauncherCGameInfo *g
    gi->has_rewind_depth = game->rewind_settings ? 1 : 0;
    gi->has_run_ahead    = 1;   /* the runtime snapshots a machine in a frame */
    gi->has_vsync        = 1;
@@ -1700,7 +1800,7 @@ index 397127b..1d1cb03 100644
    RendererEnumerate();
    gi->renderer_labels  = g_renderer_label_ptr;
    gi->num_renderers    = g_renderer_count;
-@@ -2740,7 +3878,7 @@ static void ApplyLiveSettings(const Config *before) {
+@@ -2740,7 +3906,7 @@ static void ApplyLiveSettings(const Config *before) {
        g_current_window_scale = IntMin(g_config.window_scale, kMaxWindowScale);
      ChangeWindowScale(0);
    }
@@ -1709,7 +1809,7 @@ index 397127b..1d1cb03 100644
    snesrecomp_opengl_set_vsync(VSyncInterval());
  #endif
    if (g_renderer_funcs.Reconfigure) g_renderer_funcs.Reconfigure();
-@@ -2811,12 +3949,28 @@ static void RunInGameLauncher(bool *running, const char **exit_reason) {
+@@ -2811,12 +3977,28 @@ static void RunInGameLauncher(bool *running, const char **exit_reason) {
  #if !defined(RECOMP_LAUNCHER)
    (void)running; (void)exit_reason;
    host_report_breadcrumb("in-game launcher: this build has no launcher");
@@ -1739,7 +1839,7 @@ index 397127b..1d1cb03 100644
    size_t mods_before_len = 0;
    uint8 *mods_before = g_mod_state_path[0]
        ? ReadWholeFile(g_mod_state_path, &mods_before_len) : NULL;
-@@ -2911,6 +4065,8 @@ static void RunInGameLauncher(bool *running, const char **exit_reason) {
+@@ -2911,6 +4093,8 @@ static void RunInGameLauncher(bool *running, const char **exit_reason) {
    }
    free(mods_before);
    g_overlay_modal = false;
@@ -1748,7 +1848,7 @@ index 397127b..1d1cb03 100644
    ResetAudioTimeline();
    SetAudioPaused(g_paused);
    OverlayNoteClosed();
-@@ -2935,7 +4091,7 @@ int snesrecomp_desktop_main(const SnesDesktopHostGame *game, int argc, char **ar
+@@ -2935,7 +4119,7 @@ int snesrecomp_desktop_main(const SnesDesktopHostGame *game, int argc, char **ar
    g_simulation_hz = game->simulation_hz > 0 ? game->simulation_hz : SNES_HOST_NTSC_HZ;
    g_snes_width = game->frame_width > 0 ? game->frame_width : 256;
    g_snes_height = game->frame_height > 0 ? game->frame_height : 224;
@@ -1757,7 +1857,7 @@ index 397127b..1d1cb03 100644
    snesrecomp_opengl_set_viewport(game->compute_viewport);
  #endif
    const char *build_version = game->build_version ? game->build_version : "dev";
-@@ -3168,7 +4324,8 @@ int snesrecomp_desktop_main(const SnesDesktopHostGame *game, int argc, char **ar
+@@ -3168,7 +4352,8 @@ int snesrecomp_desktop_main(const SnesDesktopHostGame *game, int argc, char **ar
          host_report_breadcrumb("launcher: opening GUI");
          RecompLauncherCSettings ls;
          RecompLauncherCGameInfo gi;
@@ -1767,7 +1867,7 @@ index 397127b..1d1cb03 100644
  
          /* Open on the ROM the player already has, so a second launch is PLAY
           * rather than Change-ROM: an explicit argument first, then the copy
-@@ -3384,10 +4541,14 @@ int snesrecomp_desktop_main(const SnesDesktopHostGame *game, int argc, char **ar
+@@ -3384,10 +4569,14 @@ int snesrecomp_desktop_main(const SnesDesktopHostGame *game, int argc, char **ar
        g_current_window_scale * WindowBaseHeight();
  
    RendererApply(RendererChoice());
@@ -1783,7 +1883,7 @@ index 397127b..1d1cb03 100644
      OpenGLRenderer_Create(&g_renderer_funcs);
    } else
  #endif
-@@ -3494,6 +4655,17 @@ error_reading:;
+@@ -3494,6 +4683,17 @@ error_reading:;
    }
  #endif
  
@@ -1801,7 +1901,7 @@ index 397127b..1d1cb03 100644
    /* SDL3 dropped the x/y arguments from SDL_CreateWindow. */
    SDL_Window *window = snesrecomp_sdl_create_window(
        g_window_title, window_width, window_height, g_win_flags);
-@@ -3515,6 +4687,13 @@ error_reading:;
+@@ -3515,6 +4715,13 @@ error_reading:;
    host_report_breadcrumb("renderer initialized: %s",
        g_config.output_method == kOutputMethod_OpenGL ? "opengl" :
        g_config.output_method == kOutputMethod_SDLSoftware ? "sdl-software" : "sdl");
@@ -1815,7 +1915,7 @@ index 397127b..1d1cb03 100644
  
    g_audio_mutex = SDL_CreateMutex();
    if (!g_audio_mutex) Die("No mutex");
-@@ -3577,18 +4756,36 @@ error_reading:;
+@@ -3577,18 +4784,36 @@ error_reading:;
      /* The SPC's native rate is 32040 Hz (1.024 MHz / 32), not 32000. The
       * consumer converts onto the device rate and cannot infer it. */
      RtlSetAudioOutputRate(have.freq);
@@ -1854,7 +1954,7 @@ index 397127b..1d1cb03 100644
    } else {
      host_report_breadcrumb("audio disabled in config");
    }
-@@ -3644,6 +4841,9 @@ error_reading:;
+@@ -3644,6 +4869,9 @@ error_reading:;
    if (frame_timing_path) g_frame_timings = calloc(kFrameTimingCapacity, sizeof(*g_frame_timings));
    bool profile_requested = g_frame_timings ||
        (HostGetenv("HOST_PROFILE") && atoi(HostGetenv("HOST_PROFILE")) != 0);
@@ -1864,7 +1964,7 @@ index 397127b..1d1cb03 100644
    unsigned profile_first = HostGetenv("HOST_PROFILE_START_FRAME")
        ? (unsigned)strtoul(HostGetenv("HOST_PROFILE_START_FRAME"), NULL, 10) : 1;
    if (!profile_first) profile_first = 1;
-@@ -3664,7 +4864,8 @@ error_reading:;
+@@ -3664,7 +4892,8 @@ error_reading:;
     * FPS readout up. */
    {
      const char *v = HostGetenv("OSD_FPS");
@@ -1874,7 +1974,7 @@ index 397127b..1d1cb03 100644
    }
    g_state_generation = RtlStateGeneration();
  
-@@ -3689,10 +4890,62 @@ error_reading:;
+@@ -3689,10 +4918,62 @@ error_reading:;
      host_report_crash_test_tick();
  
      double event_profile_start = ProfileStart();
@@ -1937,7 +2037,7 @@ index 397127b..1d1cb03 100644
        case SDL_MOUSEWHEEL:
          if (SDL_GetModState() & KMOD_CTRL && event.wheel.y != 0)
            ChangeWindowScale(event.wheel.y > 0 ? 1 : -1);
-@@ -3733,6 +4986,14 @@ error_reading:;
+@@ -3733,6 +5014,14 @@ error_reading:;
      }
      if (!running)
        break;
@@ -1952,13 +2052,38 @@ index 397127b..1d1cb03 100644
      OverlaySelftestPadMainTick(frameCtr);
      /* SNESRECOMP_VOLUME_DEMO=<frame>: press VolumeDown once at that frame, so
       * a headless screenshot can show the bar. */
-@@ -3885,9 +5146,24 @@ error_reading:;
+@@ -3885,9 +5174,49 @@ error_reading:;
      /* Pacing. A title that decouples presentation (presentation_hz hook)
       * gets re-presented between simulated frames from the captured field;
       * everyone else presents once per simulated frame. */
-+    bool zr_turbo = g_config.zr_fast_forward &&
-+                    ((g_gamepad[0].modifiers & (1u << kGamepadBtn_R2)) != 0);
-+    g_turbo = (g_turbo_key || g_turbo_toggle || g_turbo_script || zr_turbo) ? 1 : 0;
++    {
++      static bool s_zr_prev_held = false;
++      bool zr_held = ((g_gamepad[0].modifiers & (1u << kGamepadBtn_R2)) != 0);
++      if (!zr_held && g_gamepad[0].controller) {
++#if SNESRECOMP_SDL3
++        zr_held = SDL_GetGamepadAxis(g_gamepad[0].controller, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) >= 12000;
++#else
++        zr_held = SDL_GameControllerGetAxis(g_gamepad[0].controller, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) >= 12000;
++#endif
++      }
++      bool zr_turbo = false;
++      if (g_config.zr_fast_forward == 1) {
++        /* Hold ZR mode: fast-forward while held; releasing ZR also clears any
++         * Quick Menu toggle so the player is never stuck in Fast-Forward. */
++        zr_turbo = zr_held;
++        if (!zr_held && s_zr_prev_held && g_turbo_toggle) {
++          g_turbo_toggle = false;
++        }
++      } else if (g_config.zr_fast_forward == 2) {
++        /* Toggle ZR mode: tap ZR to toggle Fast-Forward on/off cleanly. */
++        if (zr_held && !s_zr_prev_held) {
++          g_turbo_toggle = !g_turbo_toggle;
++        }
++      }
++      s_zr_prev_held = zr_held;
++      g_turbo = (g_turbo_key || g_turbo_toggle || g_turbo_script || zr_turbo) ? 1 : 0;
++    }
++    RtlAudioSetFastForward(g_turbo != 0);
      bool paced_realtime = !g_turbo && !g_config.disable_frame_delay;
      bool paced_custom = PresentationDecoupled() && paced_realtime;
      double video_now = MonotonicSeconds();
@@ -1977,7 +2102,7 @@ index 397127b..1d1cb03 100644
      if (video_now >= next_display_check) {
        double hz = WantedPresentationHz(DisplayRefresh());
        if (hz <= 0) hz = g_simulation_hz;
-@@ -3901,7 +5177,11 @@ error_reading:;
+@@ -3901,7 +5230,11 @@ error_reading:;
        snes_host_clock_reset(&video_clock, video_now, g_simulation_hz, presentation_hz);
        g_reset_clock = false;
      }
@@ -1990,7 +2115,7 @@ index 397127b..1d1cb03 100644
        if (snes_host_clock_presentation_due(&video_clock, MonotonicSeconds())) {
          if (paced_custom) {
            double presented_at = MonotonicSeconds();
-@@ -3956,7 +5236,19 @@ error_reading:;
+@@ -3956,7 +5289,19 @@ error_reading:;
  
      uint32 human = OverlayFilterGuestInput(
          snes_savestate_menu_filter_guest_input(OverlayNavInputs()));
@@ -2010,7 +2135,7 @@ index 397127b..1d1cb03 100644
  
      /* Overlay self-test (SNESRECOMP_OVERLAY_SELFTEST=<frame>, off by default).
       * The overlays can only be driven by a human, so nothing automated ever
-@@ -3972,6 +5264,40 @@ error_reading:;
+@@ -3972,6 +5317,40 @@ error_reading:;
          selftest_frame = v ? strtol(v, NULL, 0) : -1;
        }
        if (selftest_frame >= 0 && (long)frameCtr == selftest_frame) {
@@ -2051,7 +2176,7 @@ index 397127b..1d1cb03 100644
          fprintf(stderr, "[overlay_selftest] opening save-state browser at frame %ld\n",
                  selftest_frame);
          (void)snes_savestate_menu_poll_open(SNES_PAD_SELECT | SNES_PAD_R);
-@@ -4005,6 +5331,7 @@ error_reading:;
+@@ -4005,6 +5384,7 @@ error_reading:;
                    snes_savestate_menu_is_open() ? "STILL OPEN" : "ok");
            GameReset();
          }
@@ -2059,7 +2184,7 @@ index 397127b..1d1cb03 100644
        }
      }
  
-@@ -4048,18 +5375,29 @@ error_reading:;
+@@ -4048,18 +5428,29 @@ error_reading:;
        }
      }
      g_rewind_hotkey = 0;
@@ -2100,7 +2225,7 @@ index 397127b..1d1cb03 100644
      }
      if (g_paused) continue;
      /* The script ticks HERE, after every path that can leave this iteration
-@@ -4121,8 +5459,17 @@ error_reading:;
+@@ -4121,8 +5512,17 @@ error_reading:;
        host_report_breadcrumb("first frame simulated");
      else if (frameCtr % 3600 == 0)   /* ~once a minute at 60 fps */
        host_report_breadcrumb("heartbeat: frame=%u", frameCtr);
@@ -2120,7 +2245,7 @@ index 397127b..1d1cb03 100644
  
      profile_start = ProfileStart();
      /* Run-ahead already did this, from the speculated frame, before it
-@@ -4161,6 +5508,11 @@ error_reading:;
+@@ -4161,6 +5561,11 @@ error_reading:;
        running = false;
        exit_reason = "RUN_FRAMES reached";
      }
@@ -2132,7 +2257,7 @@ index 397127b..1d1cb03 100644
    }
  
    const double run_end = MonotonicSeconds();
-@@ -4207,6 +5559,9 @@ error_reading:;
+@@ -4207,6 +5612,9 @@ error_reading:;
            g_timings[i].maximum * 1000, g_timings[i].maximum_frame);
    }
  
@@ -2142,7 +2267,7 @@ index 397127b..1d1cb03 100644
    if (g_config.autosave && !g_netplay_session)
      HandleCommand(kKeys_Save + 0, true);
    /* A volume or fullscreen change made with the keys survives the session,
-@@ -4233,6 +5588,9 @@ error_reading:;
+@@ -4233,6 +5641,9 @@ error_reading:;
  #endif
  
    if (game->on_shutdown) game->on_shutdown();
@@ -2152,7 +2277,7 @@ index 397127b..1d1cb03 100644
  
    // clean sdl
    SetAudioPaused(true);
-@@ -4310,7 +5668,9 @@ static void HandleCommand(uint32 j, bool pressed) {
+@@ -4310,7 +5721,9 @@ static void HandleCommand(uint32 j, bool pressed) {
    if (g_netplay_session) {
      switch (j) {
      case kKeys_SaveStateMenu:
@@ -2162,7 +2287,7 @@ index 397127b..1d1cb03 100644
        return;
      case kKeys_Fullscreen: case kKeys_WindowBigger: case kKeys_WindowSmaller:
      case kKeys_DisplayPerf: case kKeys_Screenshot:
-@@ -4322,7 +5682,8 @@ static void HandleCommand(uint32 j, bool pressed) {
+@@ -4322,7 +5735,8 @@ static void HandleCommand(uint32 j, bool pressed) {
    }
  
    if (j == kKeys_Turbo) {
@@ -2172,7 +2297,7 @@ index 397127b..1d1cb03 100644
      return;
    }
  
-@@ -4403,7 +5764,7 @@ static void RequestScreenshot(void) {
+@@ -4403,7 +5817,7 @@ static void RequestScreenshot(void) {
      return;
    s_last_screenshot_time = now;
  
@@ -2181,7 +2306,7 @@ index 397127b..1d1cb03 100644
    fprintf(stderr, "Screenshots require the desktop OpenGL backend.\n");
  #else
    if (g_config.output_method != kOutputMethod_OpenGL) {
-@@ -4458,9 +5819,13 @@ static void OpenOneGamepad(int i) {
+@@ -4458,9 +5872,13 @@ static void OpenOneGamepad(int i) {
    printf("Found controller '%s' assigning to player %d\n", SDL_GameControllerName(controller), found_idx + 1);
    if (found_idx >= 0) {
      GamepadInfo *gi = &g_gamepad[found_idx];
@@ -2196,7 +2321,7 @@ index 397127b..1d1cb03 100644
  }
  
 diff --git a/runner/src/desktop/host_main.h b/runner/src/desktop/host_main.h
-index 03b6f06..ce4c6e0 100644
+index 03b6f06..2ef096a 100644
 --- a/runner/src/desktop/host_main.h
 +++ b/runner/src/desktop/host_main.h
 @@ -51,6 +51,57 @@ struct SpcPlayer;
@@ -2284,7 +2409,7 @@ index 03b6f06..ce4c6e0 100644
  } SnesDesktopHostGame;
  
  /* The whole program. Returns the process exit code. */
-@@ -207,11 +278,18 @@ int snesrecomp_desktop_main(const SnesDesktopHostGame *game, int argc, char **ar
+@@ -207,11 +278,19 @@ int snesrecomp_desktop_main(const SnesDesktopHostGame *game, int argc, char **ar
  int snesrecomp_desktop_frame_width(void);
  int snesrecomp_desktop_frame_height(void);
  void snesrecomp_desktop_set_widescreen(int enabled);
@@ -2296,6 +2421,7 @@ index 03b6f06..ce4c6e0 100644
  
 +/* Cross-platform host helpers for per-title co-op & HD rumble features. */
 +void     snesrecomp_host_trigger_rumble(float low, float high, uint32_t duration_ms);
++void     snesrecomp_host_trigger_rumble_player(int player_idx, float low, float high, uint32_t duration_ms);
 +uint32_t snesrecomp_host_get_p2_pad(void);
 +int      snesrecomp_host_is_p2_connected(void);
 +int      snesrecomp_host_get_rumble_strength(void);
@@ -2355,15 +2481,22 @@ index 56e3aaf..9c1a768 100644
     * API 28). The in-game launcher's restart is desktop-only. */
    (void)argc; (void)args;
 diff --git a/runner/src/desktop/mmx_config.c b/runner/src/desktop/mmx_config.c
-index 3757ebf..7fc92ae 100644
+index 3757ebf..1f03224 100644
 --- a/runner/src/desktop/mmx_config.c
 +++ b/runner/src/desktop/mmx_config.c
-@@ -475,6 +475,22 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
+@@ -475,6 +475,29 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
        return ParsePlayerSource(0, value);
      } else if (StringEqualsNoCase(key, "SourceP2")) {
        return ParsePlayerSource(1, value);
 +    } else if (StringEqualsNoCase(key, "ZRFastForward")) {
-+      return ParseBool(value, &g_config.zr_fast_forward);
++      if (StringEqualsNoCase(value, "toggle") || StringEqualsNoCase(value, "2"))
++        g_config.zr_fast_forward = 2;
++      else if (StringEqualsNoCase(value, "hold") || StringEqualsNoCase(value, "true") ||
++               StringEqualsNoCase(value, "1") || StringEqualsNoCase(value, "on"))
++        g_config.zr_fast_forward = 1;
++      else
++        g_config.zr_fast_forward = 0;
++      return true;
 +    } else if (StringEqualsNoCase(key, "SelectShortcut")) {
 +      if (StringEqualsNoCase(value, "zl") || StringEqualsNoCase(value, "l2") || StringEqualsNoCase(value, "1"))
 +        g_config.select_shortcut = 1;
@@ -2381,7 +2514,7 @@ index 3757ebf..7fc92ae 100644
      }
      /* GuidPn / DeadzonePn are the launcher's business; accepted silently so
       * the runner does not report the launcher's own keys as unknown. */
-@@ -559,6 +575,54 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
+@@ -559,6 +582,54 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
        return ParseBool(value, &g_config.no_sprite_limits);
      } else if (StringEqualsNoCase(key, "Widescreen")) {
        return ParseBool(value, &g_config.widescreen);
@@ -2436,7 +2569,7 @@ index 3757ebf..7fc92ae 100644
      } else if (StringEqualsNoCase(key, "Shader")) {
        g_config.shader = *value ? value : NULL;
        return true;
-@@ -568,6 +632,14 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
+@@ -568,6 +639,14 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
        int v = (int)strtol(value, (char **)NULL, 10);
        g_config.volume = v < 0 ? 0 : v > 100 ? 100 : v;
        return true;
@@ -2451,7 +2584,7 @@ index 3757ebf..7fc92ae 100644
      } else if (StringEqualsNoCase(key, "EnableAudio")) {
        return ParseBool(value, &g_config.enable_audio);
      } else if (StringEqualsNoCase(key, "AudioFreq")) {
-@@ -587,6 +659,8 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
+@@ -587,6 +666,8 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
      } else if (StringEqualsNoCase(key, "Autosave")) {
        g_config.autosave = (bool)strtol(value, (char **)NULL, 10);
        return true;
@@ -2460,7 +2593,7 @@ index 3757ebf..7fc92ae 100644
      } else if (StringEqualsNoCase(key, "DisplayPerfInTitle")) {
        return ParseBool(value, &g_config.display_perf_title);
      } else if (StringEqualsNoCase(key, "DisableFrameDelay")) {
-@@ -595,6 +669,10 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
+@@ -595,6 +676,10 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
        return ParseBool(value, &g_config.enable_snes9x_oracle);
      } else if (StringEqualsNoCase(key, "SkipLauncher")) {
        return ParseBool(value, &g_config.skip_launcher);
@@ -2471,14 +2604,14 @@ index 3757ebf..7fc92ae 100644
      }
    } else if (section == 6) {
      if (StringEqualsNoCase(key, "PlayerName")) {
-@@ -676,6 +754,26 @@ void ParseConfigFile(const char *filename) {
+@@ -676,6 +761,26 @@ void ParseConfigFile(const char *filename) {
    g_config.gamepad_deadzone = SNES_CONFIG_DEFAULT_DEADZONE;
    g_config.display_aspect = kSnesDisplayAspect_Crt4x3;
    g_config.skip_launcher = false;
 +  g_config.integer_scale = false;
 +  g_config.scanlines = 0;
 +  g_config.fast_forward_speed = 2;
-+  g_config.zr_fast_forward = true;
++  g_config.zr_fast_forward = 1;
 +  g_config.audio_interp = 0;
 +  g_config.stereo_width = 100;
 +  g_config.autosave_on_exit = true;
@@ -2498,7 +2631,7 @@ index 3757ebf..7fc92ae 100644
    /* Rewind's built-in ring, matching snes_rewind.c's own defaults so a host
     * that opts into the launcher rows starts from what it already had. */
    g_config.rewind_enabled = true;
-@@ -876,12 +974,33 @@ void WriteConfigFile(const char *filename) {
+@@ -876,12 +981,33 @@ void WriteConfigFile(const char *filename) {
      { "Graphics", "WindowScale" },
      { "Graphics", "Fullscreen" },
      { "Graphics", "DisplayAspect" },
@@ -2532,7 +2665,7 @@ index 3757ebf..7fc92ae 100644
      { "GamepadMap", "EnableGamepad1" },
      { "GamepadMap", "EnableGamepad2" },
      { "General",    "SkipLauncher" },
-@@ -894,6 +1013,9 @@ void WriteConfigFile(const char *filename) {
+@@ -894,6 +1020,9 @@ void WriteConfigFile(const char *filename) {
      { "Sound",      "Volume" },
      { "Controller", "SourceP1" },
      { "Controller", "SourceP2" },
@@ -2542,7 +2675,7 @@ index 3757ebf..7fc92ae 100644
      { "Rewind",     "Enabled" },
      { "Rewind",     "Depth" },
      { "Rewind",     "Interval" },
-@@ -908,14 +1030,53 @@ void WriteConfigFile(const char *filename) {
+@@ -908,14 +1037,53 @@ void WriteConfigFile(const char *filename) {
    CfgSet(kvs, N, "Graphics", "Fullscreen", "%d", (int)g_config.fullscreen);
    CfgSet(kvs, N, "Graphics", "DisplayAspect", "%s",
           SnesDisplayAspect_Name(g_config.display_aspect));
@@ -2596,11 +2729,11 @@ index 3757ebf..7fc92ae 100644
    CfgSet(kvs, N, "GamepadMap", "EnableGamepad1", "%s",
           g_config.enable_gamepad[0] ? "true" : "false");
    CfgSet(kvs, N, "GamepadMap", "EnableGamepad2", "%s",
-@@ -933,6 +1094,14 @@ void WriteConfigFile(const char *filename) {
+@@ -933,6 +1101,14 @@ void WriteConfigFile(const char *filename) {
    CfgSet(kvs, N, "Sound", "Volume", "%d", g_config.volume);
    CfgSet(kvs, N, "Controller", "SourceP1", "%d", g_config.player_src[0]);
    CfgSet(kvs, N, "Controller", "SourceP2", "%d", g_config.player_src[1]);
-+  CfgSet(kvs, N, "Controller", "ZRFastForward", "%d", g_config.zr_fast_forward ? 1 : 0);
++  CfgSet(kvs, N, "Controller", "ZRFastForward", "%d", g_config.zr_fast_forward);
 +  {
 +    static const char *const kShortcutNames[] = { "none", "zl", "l3", "r3" };
 +    int sc = (g_config.select_shortcut >= 0 && g_config.select_shortcut <= 3)

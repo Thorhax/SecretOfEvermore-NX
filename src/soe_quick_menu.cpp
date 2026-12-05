@@ -388,12 +388,29 @@ int GetAspectChoice() {
 }
 
 const char *AspectLabel(int c) {
+    if (g_soe_widescreen.enabled) {
+        switch (c) {
+            case 0: return "16:9 (CRT)";
+            case 1: return "32:21 (1:1)";
+            case 2: return "4:3 (Narrow)";
+            case 3: return "Stretch";
+            default: return "16:9 (CRT)";
+        }
+    }
     switch (c) {
-        case 0: return "4:3";
-        case 1: return "8:7";
-        case 2: return "1:1";
+        case 0: return "4:3 (CRT)";
+        case 1: return "8:7 (1:1)";
+        case 2: return "1:1 (Square)";
         case 3: return "Stretch";
-        default: return "4:3";
+        default: return "4:3 (CRT)";
+    }
+}
+
+const char *ZrFastForwardLabel(int mode) {
+    switch (mode) {
+        case 1:  return "Hold ZR";
+        case 2:  return "Toggle ZR";
+        default: return "Off";
     }
 }
 
@@ -784,7 +801,9 @@ void Activate(int dir /* -1 left, +1 right, 0 A/Enter/Tap */) {
                     break;
                 case kCtrlZrFastForward:
                     if (g_api && g_api->get_zr_fast_forward && g_api->set_zr_fast_forward) {
-                        g_api->set_zr_fast_forward(!g_api->get_zr_fast_forward());
+                        int cur = g_api->get_zr_fast_forward();
+                        if (cur < 0 || cur > 2) cur = 1;
+                        g_api->set_zr_fast_forward((cur + (dir < 0 ? -1 : 1) + 3) % 3);
                     }
                     break;
                 case kCtrlSelectShortcut:
@@ -1087,7 +1106,7 @@ void DrawControlsPage(float row) {
     const int  rumble = (g_api && g_api->get_rumble_strength) ? g_api->get_rumble_strength() : 1;
     const bool ff     = (g_api && g_api->get_fast_forward) ? (g_api->get_fast_forward() != 0) : false;
     const int  spd    = (g_api && g_api->get_fast_forward_speed) ? g_api->get_fast_forward_speed() : 2;
-    const bool zr     = (g_api && g_api->get_zr_fast_forward) ? (g_api->get_zr_fast_forward() != 0) : true;
+    const int  zr     = (g_api && g_api->get_zr_fast_forward) ? g_api->get_zr_fast_forward() : 1;
     const int  sc     = (g_api && g_api->get_select_shortcut) ? g_api->get_select_shortcut() : 0;
 
     if (g_soe_qol.coop_2p) ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(140, 235, 150, 255));
@@ -1126,8 +1145,8 @@ void DrawControlsPage(float row) {
     RowSetting("Fast-Forward Speed",
                std::string("<  ") + FastForwardSpeedLabel(spd) + "  >",
                kCtrlFastForwardSpeed, row);
-    RowSetting("Hold ZR / R2 Fast-Forward",
-               std::string("<  ") + (zr ? "Enabled" : "Disabled") + "  >",
+    RowSetting("ZR / R2 Fast-Forward",
+               std::string("<  ") + ZrFastForwardLabel(zr) + "  >",
                kCtrlZrFastForward, row);
     RowSetting("Boy/Dog Swap (Select)",
                std::string("<  ") + SelectShortcutLabel(sc) + "  >",
