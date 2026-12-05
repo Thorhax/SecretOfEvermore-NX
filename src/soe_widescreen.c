@@ -406,6 +406,51 @@ static void SoeWidescreen_OamPostHook(CpuState *cpu, uint32_t pc24) {
     }
 }
 
+/* ── Widescreen Enemy Spawn & Visibility Culling Hooks (Bank $8F) ───────────
+ * Secret of Evermore's entity manager uses hardcoded 4:3 horizontal bounds
+ * around cam_x ($59):
+ *   - $8F:C436: active enemy keep-alive X check ([-48 .. +304))
+ *   - $8F:C494: dormant enemy wake-up X check   ([-16 .. +272))
+ *   - $8F:DE0A: map spawner outer X ring        ([-48 .. +304))
+ *   - $8F:DE31: map spawner inner X exclusion   ([-16 .. +272))
+ * In 16:9 widescreen ([-left .. 256+right]), those 4:3 thresholds fall inside
+ * the visible side margins, causing enemies to pop in/out near the left and
+ * right edges. Widening each check by the active left/right margins keeps
+ * spawning strictly off-screen and eliminates widescreen enemy pop-in while
+ * remaining a 100% no-op in 4:3 mode. */
+static void SoeWidescreen_EnemyCullHook(CpuState *cpu, uint32_t pc24) {
+    if (!cpu || !g_snes || !g_ppu) return;
+    int left = 0, right = 0;
+    if (!SoeWidescreen_ComputeMargins(g_ppu, g_snes, &left, &right, NULL, NULL, NULL))
+        return;
+
+    if (pc24 == 0x8FC436u) {
+        int sx = (int)(int16_t)cpu->A;
+        if (sx >= -left - 48 && sx < 256 + right + 48)
+            interp_bridge_pre_opcode_redirect(0x8FC440u);
+        else
+            interp_bridge_pre_opcode_redirect(0x8FC451u);
+    } else if (pc24 == 0x8FC494u) {
+        int sx = (int)(int16_t)cpu->A;
+        if (sx >= -left - 24 && sx < 256 + right + 24)
+            interp_bridge_pre_opcode_redirect(0x8FC49Eu);
+        else
+            interp_bridge_pre_opcode_redirect(0x8FC450u);
+    } else if (pc24 == 0x8FDE0Au) {
+        int sx = (int)(int16_t)cpu->A;
+        if (sx >= -left - 48 && sx < 256 + right + 48)
+            interp_bridge_pre_opcode_redirect(0x8FDE14u);
+        else
+            interp_bridge_pre_opcode_redirect(0x8FDE3Bu);
+    } else if (pc24 == 0x8FDE31u) {
+        int sx = (int)(int16_t)cpu->Y;
+        if (sx < -left - 16 || sx >= 256 + right + 16)
+            interp_bridge_pre_opcode_redirect(0x8FDE43u);
+        else
+            interp_bridge_pre_opcode_redirect(0x8FDE3Bu);
+    }
+}
+
 void SoeWidescreen_InstallOamHooks(void) {
     SoeWidescreen_ResetOamHooks();
     interp_bridge_add_pre_opcode_hook(0x809040u, SoeWidescreen_OamPreHook);
@@ -413,6 +458,12 @@ void SoeWidescreen_InstallOamHooks(void) {
     interp_bridge_add_pre_opcode_hook(0x80903Fu, SoeWidescreen_OamPostHook);
     interp_bridge_add_pre_opcode_hook(0x8090F5u, SoeWidescreen_OamPostHook);
     interp_bridge_add_pre_opcode_hook(0x8092F9u, SoeWidescreen_OamPostHook);
+
+    /* Widescreen enemy spawn/despawn/wake-up horizontal bounds */
+    interp_bridge_add_pre_opcode_hook(0x8FC436u, SoeWidescreen_EnemyCullHook);
+    interp_bridge_add_pre_opcode_hook(0x8FC494u, SoeWidescreen_EnemyCullHook);
+    interp_bridge_add_pre_opcode_hook(0x8FDE0Au, SoeWidescreen_EnemyCullHook);
+    interp_bridge_add_pre_opcode_hook(0x8FDE31u, SoeWidescreen_EnemyCullHook);
 }
 
 void SoeWidescreen_ApplyPpu(Ppu *ppu, Snes *snes) {

@@ -285,7 +285,82 @@ static void SoeQol_CoopEnterHook(CpuState *cpu, uint32_t pc24) {
     interp_bridge_pre_opcode_redirect(target_pc);
 }
 
+static bool s_qc_hooks_installed = false;
+
+/* ── Instant Quick-Cast Alchemy (L+X / L+Y) ────────────────────────────────
+ * Verified from LLE banks $8E and $8C:
+ *   - Boy +0x90 ($7E:4F19) = 0x0002 selects the Alchemy Ring ($07EC);
+ *     $7E:07EE holds the reverse-scanned cursor index ($0AD2+8 down to +0).
+ *   - When L+X / L+Y triggers Quick-Cast, we open Boy's Ring natively and
+ *     hook the 5 LLE menu-wait/animation sites ONLY while s_qc.instant is set:
+ *       $8E:B0CF -> $8E:B194 (skip 22-frame Ring Expand animation)
+ *       $8E:AE85 -> $8E:AEB9 (skip 1-frame Ring Menu draw/VBlank wait)
+ *       $8E:ADBC -> $8E:AE27 (instant B confirm; or $8E:AE54 cancel if failed)
+ *       $8C:8916 -> $8C:89C6 (instant confirm of default nearest enemy / Boy)
+ *       $8E:B1DA -> $8E:B232 (skip 22-frame Ring Close animation)
+ *       $8E:AD67 / $8E:A3E9  (clear s_qc.instant on cast finish / cancel exit)
+ *   Result: ~1-frame instant targeting & spell cast with zero Ring Menu flash,
+ *   using 100% native ingredient deduction, XP/level-up, and targeting logic.
+ *   Normal manual Ring Menu opens (Y/X) never set s_qc.instant and are untouched. */
+typedef struct QuickCastState {
+    int      phase;          /* 0=idle, 1=opening ring for instant cast */
+    bool     instant;        /* true while LLE instant-cast hooks are armed */
+    bool     tried_confirm;  /* prevents infinite loop if out of ingredients / no target */
+    uint16_t ring_idx;
+    uint32_t open_btn;       /* SNES_PAD_Y (Boy active) or SNES_PAD_X (Dog active) */
+    int      timer;
+} QuickCastState;
+
+static QuickCastState s_qc = { 0 };
+static uint32_t s_prev_human_pad = 0;
+static bool     s_sprint_toggled = true; /* persistent Run(true)/Walk(false) state when Auto-Sprint is ON */
+
+static void SoeQol_QuickCastHook(CpuState *cpu, uint32_t pc24) {
+    (void)cpu;
+    if (!s_qc.instant) return;
+
+    if (pc24 == 0x8EB0CFu) {
+        /* Skip 22-frame Ring Expand animation; jump to LDA #$002A; STA $0619; RTL. */
+        interp_bridge_pre_opcode_redirect(0x8EB194u);
+    } else if (pc24 == 0x8EAE85u) {
+        /* Skip 1-frame Ring Menu draw/VBlank wait; jump straight to RTL. */
+        interp_bridge_pre_opcode_redirect(0x8EAEB9u);
+    } else if (pc24 == 0x8EADBCu) {
+        if (!s_qc.tried_confirm) {
+            /* Immediately confirm the pre-selected Alchemy formula (A=$0040, C=1). */
+            s_qc.tried_confirm = true;
+            interp_bridge_pre_opcode_redirect(0x8EAE27u);
+        } else {
+            /* Returned here (out of ingredients or no valid target) -> clean cancel! */
+            interp_bridge_pre_opcode_redirect(0x8EAE54u);
+        }
+    } else if (pc24 == 0x8C8915u) {
+        /* Default target already chosen in ($0B71) -> immediately confirm into $05AF! */
+        interp_bridge_pre_opcode_redirect(0x8C89C6u);
+    } else if (pc24 == 0x8EB1DAu) {
+        /* Skip 22-frame Ring Close animation; jump straight to RTL. */
+        interp_bridge_pre_opcode_redirect(0x8EB232u);
+    } else if (pc24 == 0x8EAD67u || pc24 == 0x8EA3E9u) {
+        /* Cast launched or cleanly cancelled — disarm instant-cast hooks. */
+        s_qc.instant = false;
+        s_qc.phase = 0;
+        s_qc.tried_confirm = false;
+        s_qc.timer = 0;
+    }
+}
+
 void SoeQol_InstallHooks(void) {
+    if (!s_qc_hooks_installed) {
+        interp_bridge_add_pre_opcode_hook(0x8EB0CFu, SoeQol_QuickCastHook);
+        interp_bridge_add_pre_opcode_hook(0x8EAE85u, SoeQol_QuickCastHook);
+        interp_bridge_add_pre_opcode_hook(0x8EADBCu, SoeQol_QuickCastHook);
+        interp_bridge_add_pre_opcode_hook(0x8C8915u, SoeQol_QuickCastHook);
+        interp_bridge_add_pre_opcode_hook(0x8EB1DAu, SoeQol_QuickCastHook);
+        interp_bridge_add_pre_opcode_hook(0x8EAD67u, SoeQol_QuickCastHook);
+        interp_bridge_add_pre_opcode_hook(0x8EA3E9u, SoeQol_QuickCastHook);
+        s_qc_hooks_installed = true;
+    }
+
     if (!g_soe_qol.coop_2p || s_coop_hooks_installed) return;
     /* Entry hooks for Dog ($8F:D0A8) and Boy ($8F:D05E) AI/Player dispatch */
     interp_bridge_add_pre_opcode_hook(0x8FD0A8u, SoeQol_CoopEnterHook);
@@ -302,39 +377,11 @@ void SoeQol_InstallHooks(void) {
     s_coop_hooks_installed = true;
 }
 
-/* ── Quick-Cast Alchemy State Machine ──────────────────────────────────────
- * Verified from bank 8E ($8E:998C / $8E:9920 / $8E:9B3A / $8E:A100):
- *   - Boy entity +0x90 ($7E:4F19) selects Boy's active ring:
- *       0x0000 = Status/Equip, 0x0002 = ALCHEMY ($07EC), 0x0004 = Weapons,
- *       0x0006 = Items, 0x0008 = Charms.
- *   - $8E:9B3A builds the Alchemy Ring ($07EC) by scanning $0AD2+8 DOWN to
- *     $0AD2+0 (skipping 0xFF empty slots), and $7E:07EE holds the cursor index.
- *   - $7E:143A holds the currently open Ring owner ($4E89 Boy, $4F37 Dog, 0 closed).
- *   - Pressing Y opens Boy's Ring when controlling Boy ($0F42==$4E89);
- *     pressing X opens Boy's Ring when controlling Dog ($0F42==$4F37). */
-typedef struct QuickCastState {
-    int      phase;       /* 0=idle, 1=open ring, 2=wait settle, 3=cast B, 4=check target, 5=confirm target */
-    uint16_t ring_idx;
-    uint32_t open_btn;    /* SNES_PAD_Y (Boy active) or SNES_PAD_X (Dog active) */
-    uint32_t start_ing;
-    uint32_t start_xp;
-    int      timer;
-} QuickCastState;
-
-static QuickCastState s_qc = { 0 };
-static uint32_t s_prev_human_pad = 0;
-static bool     s_sprint_toggled = true; /* persistent Run(true)/Walk(false) state when Auto-Sprint is ON */
-
-static void SoeQol_SampleAlchemyTotals(const uint8_t *ram,
-                                       uint32_t *out_ing,
-                                       uint32_t *out_xp,
-                                       uint32_t *out_lv);
-
 bool SoeQol_TriggerQuickCast(int equipped_slot) {
     if (equipped_slot < 0 || equipped_slot > 8) return false;
     if (!g_snes || !g_snes->ram) return false;
     if (!soe_in_active_gameplay(g_snes)) return false;
-    if (s_qc.phase != 0) return false;
+    if (s_qc.phase != 0 || s_qc.instant) return false;
 
     uint8_t *ram = g_snes->ram;
     uint8_t val = ram[0x0AD2u + (uint32_t)equipped_slot];
@@ -351,12 +398,12 @@ bool SoeQol_TriggerQuickCast(int equipped_slot) {
     wr16(ram, 0x4F19u, 0x0002u);
     wr16(ram, 0x07EEu, ring_idx);
 
-    uint32_t dummy_lv = 0;
-    SoeQol_SampleAlchemyTotals(ram, &s_qc.start_ing, &s_qc.start_xp, &dummy_lv);
-    s_qc.ring_idx = ring_idx;
-    s_qc.open_btn = (rd16(ram, 0x0F42u) == 0x4F37u) ? SNES_PAD_X : SNES_PAD_Y;
-    s_qc.phase    = 1;
-    s_qc.timer    = 0;
+    s_qc.ring_idx      = ring_idx;
+    s_qc.open_btn      = (rd16(ram, 0x0F42u) == 0x4F37u) ? SNES_PAD_X : SNES_PAD_Y;
+    s_qc.phase         = 1;
+    s_qc.instant       = true;
+    s_qc.tried_confirm = false;
+    s_qc.timer         = 0;
     return true;
 }
 
@@ -451,6 +498,9 @@ static void SoeQol_SampleAlchemyTotals(const uint8_t *ram,
 void SoeQol_OnReset(void) {
     SoeQol_CoopRestoreP1();
     s_qc.phase = 0;
+    s_qc.instant = false;
+    s_qc.tried_confirm = false;
+    s_qc.timer = 0;
     s_p2_prev_held = 0;
     s_p2_active = 0;
     s_prev_human_pad = 0;
@@ -463,6 +513,7 @@ void SoeQol_OnReset(void) {
     s_rumble.cd_dog_hit = 0;
     s_rumble.cd_spell_hit = 0;
     s_coop_hooks_installed = false;
+    s_qc_hooks_installed = false;
     SoeQol_InstallHooks();
 }
 
@@ -533,65 +584,23 @@ uint32_t SoeQol_FilterInput(uint32_t human_pad) {
         }
     }
 
-    /* Advance active Quick-Cast sequence using native Ring Menu controls. */
-    if (s_qc.phase > 0) {
+    /* Drive Instant Quick-Cast open button until the LLE hooks finish the cast
+     * in-frame (typically 1 frame; hard-capped at 8 frames so it can never stick). */
+    if (s_qc.phase > 0 || s_qc.instant) {
         uint8_t *ram = g_snes->ram;
-        bool boy_ring_open = (rd16(ram, 0x143Au) == 0x4E89u);
-        uint32_t atk_btn = snes16_bit_to_runner(rd16(ram, 0x0B25u));
-        if (atk_btn == 0) atk_btn = SNES_PAD_B;
         const uint32_t menu_mask = SNES_PAD_Y | SNES_PAD_X | SNES_PAD_A | SNES_PAD_B |
                                    SNES_PAD_L | SNES_PAD_R | SNES_PAD_UP | SNES_PAD_DOWN |
                                    SNES_PAD_LEFT | SNES_PAD_RIGHT;
-
         s_qc.timer++;
-        if (s_qc.phase == 1) {
-            /* Ensure Boy's Ring opens on Alchemy (0x0002) at our target spell cursor. */
+        if (s_qc.timer > 8) {
+            s_qc.phase = 0;
+            s_qc.instant = false;
+            s_qc.tried_confirm = false;
+            s_qc.timer = 0;
+        } else if (s_qc.phase == 1) {
             wr16(ram, 0x4F19u, 0x0002u);
             wr16(ram, 0x07EEu, s_qc.ring_idx);
             pad = (pad & ~menu_mask) | s_qc.open_btn;
-            if (boy_ring_open || s_qc.timer >= 4) {
-                s_qc.phase = 2;
-                s_qc.timer = 0;
-            }
-        } else if (s_qc.phase == 2) {
-            /* Wait for Ring Menu open animation (~24-26f) to fully settle so
-             * phase 3's B press always registers on the highlighted spell. */
-            pad &= ~menu_mask;
-            if (boy_ring_open && s_qc.timer >= 28) {
-                s_qc.phase = 3;
-                s_qc.timer = 0;
-            } else if (s_qc.timer >= 52) {
-                s_qc.phase = 0;
-                s_qc.timer = 0;
-            }
-        } else if (s_qc.phase == 3) {
-            /* Confirm highlighted spell (B = action/cast in Secret of Evermore). */
-            pad = (pad & ~menu_mask) | atk_btn;
-            if (s_qc.timer >= 4) {
-                s_qc.phase = 4;
-                s_qc.timer = 0;
-            }
-        } else if (s_qc.phase == 4) {
-            /* Wait briefly: untargeted spells spend ingredients / grant XP right
-             * away; targeted spells (Regrowth, Crush, Heal, ...) close the ring
-             * and show the target-selection arrow until B is pressed once more. */
-            pad &= ~menu_mask;
-            uint32_t cur_ing = 0, cur_xp = 0, cur_lv = 0;
-            SoeQol_SampleAlchemyTotals(ram, &cur_ing, &cur_xp, &cur_lv);
-            if (cur_ing < s_qc.start_ing || cur_xp > s_qc.start_xp) {
-                s_qc.phase = 0;
-                s_qc.timer = 0;
-            } else if (s_qc.timer >= 14) {
-                s_qc.phase = 5;
-                s_qc.timer = 0;
-            }
-        } else if (s_qc.phase == 5) {
-            /* Auto-confirm default target (Boy / nearest enemy) for targeted spells. */
-            pad = (pad & ~menu_mask) | atk_btn;
-            if (s_qc.timer >= 4) {
-                s_qc.phase = 0;
-                s_qc.timer = 0;
-            }
         }
         return pad;
     }
