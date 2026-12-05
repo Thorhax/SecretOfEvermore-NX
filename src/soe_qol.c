@@ -13,6 +13,7 @@
 #include "snes/ppu.h"
 #include "snes/snes.h"
 #include "snes_overlay_draw.h"
+#include "soe_cheats.h"
 
 SoeQolConfig g_soe_qol = {
     .coop_2p          = false,
@@ -116,16 +117,48 @@ static bool soe_in_gameplay(const Snes *snes) {
     return rd16(ram, 0x4E89) != 0;
 }
 
-/* True only when player has free movement control (not in menu, ring, or cutscene). */
+/* True only when player has free movement control (not in menu, ring, or cutscene).
+ * Verified from live Omnitopia/Junkyard WRAM dumps:
+ *   $7E:0B4B != 0 -> cutscene / dialog / script lock
+ *   $7E:143A != 0 -> Ring Menu open ($4E89 Boy's ring, $4F37 Dog's ring; 0 when closed) */
 static bool soe_in_active_gameplay(const Snes *snes) {
     if (!soe_in_gameplay(snes)) return false;
     if (g_ppu && ((g_ppu->bgmode & 7) != 1 || (g_ppu->inidisp & 0x80) != 0))
         return false;
     const uint8_t *ram = snes->ram;
     if (rd16(ram, 0x0B4B) != 0) return false; /* cutscene / script lock */
-    if (rd16(ram, 0x0BF8) != 0 || rd16(ram, 0x0BFA) != 0) return false; /* ring menu open */
-    if (rd16(ram, 0x0B1E) != 0 || rd16(ram, 0x0B20) != 0) return false; /* ring cursor active */
+    if (rd16(ram, 0x143A) != 0) return false; /* ring menu open */
     return true;
+}
+
+/* True when the bottom gameplay HUD is genuinely active (excludes credits/demo
+ * flyovers, intro cutscenes, and Mode 4 Alchemy Setup / Equipment sub-screens). */
+static bool soe_hud_visible(const Snes *snes) {
+    if (!soe_in_gameplay(snes)) return false;
+    if (!g_ppu) return false;
+    if ((g_ppu->bgmode & 7) != 1 || (g_ppu->inidisp & 0x80) != 0) return false;
+    if ((g_ppu->screenEnabled[0] & 0x04u) == 0) return false; /* BG3 HUD layer disabled */
+    const uint8_t *ram = snes->ram;
+    if (rd16(ram, 0x0B4B) != 0) return false;   /* intro / credits / cutscene */
+    /* Require Boy or Dog 16x16 HUD portrait OAM (tile 0x80 / 0x82, y in 190..220). */
+    for (int s = 0; s < 128; ++s) {
+        uint8_t hi = g_ppu->highOam[s >> 2];
+        uint8_t sh = (uint8_t)((s & 3) * 2);
+        if ((hi >> sh) & 1u) continue;
+        if (((hi >> (sh + 1)) & 1u) == 0u) continue;
+        uint16_t xy = g_ppu->oam[(size_t)s * 2u];
+        uint8_t x = (uint8_t)(xy & 0xFFu);
+        uint8_t y = (uint8_t)(xy >> 8);
+        if (y < 190u || y > 220u) continue;
+        uint16_t ta = g_ppu->oam[(size_t)s * 2u + 1u];
+        uint8_t tile = (uint8_t)(ta & 0xFFu);
+        uint8_t attr = (uint8_t)(ta >> 8);
+        if ((attr & 0x30u) == 0x30u &&
+            ((tile == 0x80u && x <= 48u) || (tile == 0x82u && x >= 200u))) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /* ── Persistence (soe_qol.ini) ───────────────────────────────────────────── */
@@ -269,28 +302,33 @@ void SoeQol_InstallHooks(void) {
     s_coop_hooks_installed = true;
 }
 
-/* ── Quick-Cast Alchemy State Machine ────────────────────────────────────── */
+/* ── Quick-Cast Alchemy State Machine ──────────────────────────────────────
+ * Verified from bank 8E ($8E:998C / $8E:9920 / $8E:9B3A / $8E:A100):
+ *   - Boy entity +0x90 ($7E:4F19) selects Boy's active ring:
+ *       0x0000 = Status/Equip, 0x0002 = ALCHEMY ($07EC), 0x0004 = Weapons,
+ *       0x0006 = Items, 0x0008 = Charms.
+ *   - $8E:9B3A builds the Alchemy Ring ($07EC) by scanning $0AD2+8 DOWN to
+ *     $0AD2+0 (skipping 0xFF empty slots), and $7E:07EE holds the cursor index.
+ *   - $7E:143A holds the currently open Ring owner ($4E89 Boy, $4F37 Dog, 0 closed).
+ *   - Pressing Y opens Boy's Ring when controlling Boy ($0F42==$4E89);
+ *     pressing X opens Boy's Ring when controlling Dog ($0F42==$4F37). */
 typedef struct QuickCastState {
-    int     phase;         /* 0=idle, 1=open ring, 2=wait ring open, 3=confirm cast, 4=wait close */
-    int     slot;          /* equipped slot 0..8 */
-    int     timer;
-    bool    swapped;
-    uint8_t orig_slot0;
-    uint8_t orig_slotN;
+    int      phase;       /* 0=idle, 1=open ring, 2=wait settle, 3=cast B, 4=check target, 5=confirm target */
+    uint16_t ring_idx;
+    uint32_t open_btn;    /* SNES_PAD_Y (Boy active) or SNES_PAD_X (Dog active) */
+    uint32_t start_ing;
+    uint32_t start_xp;
+    int      timer;
 } QuickCastState;
 
 static QuickCastState s_qc = { 0 };
 static uint32_t s_prev_human_pad = 0;
+static bool     s_sprint_toggled = true; /* persistent Run(true)/Walk(false) state when Auto-Sprint is ON */
 
-static void QuickCastRestoreSlots(void) {
-    if (!s_qc.swapped || !g_snes || !g_snes->ram) {
-        s_qc.swapped = false;
-        return;
-    }
-    g_snes->ram[0x0AD2u] = s_qc.orig_slot0;
-    g_snes->ram[0x0AD2u + (uint32_t)s_qc.slot] = s_qc.orig_slotN;
-    s_qc.swapped = false;
-}
+static void SoeQol_SampleAlchemyTotals(const uint8_t *ram,
+                                       uint32_t *out_ing,
+                                       uint32_t *out_xp,
+                                       uint32_t *out_lv);
 
 bool SoeQol_TriggerQuickCast(int equipped_slot) {
     if (equipped_slot < 0 || equipped_slot > 8) return false;
@@ -298,44 +336,75 @@ bool SoeQol_TriggerQuickCast(int equipped_slot) {
     if (!soe_in_active_gameplay(g_snes)) return false;
     if (s_qc.phase != 0) return false;
 
-    uint8_t val = g_snes->ram[0x0AD2u + (uint32_t)equipped_slot];
+    uint8_t *ram = g_snes->ram;
+    uint8_t val = ram[0x0AD2u + (uint32_t)equipped_slot];
     if (val == 0xFFu || (val >> 1) >= 35u) return false;
 
-    s_qc.slot = equipped_slot;
-    s_qc.phase = 1;
-    s_qc.timer = 0;
-    s_qc.swapped = false;
-    if (equipped_slot > 0) {
-        s_qc.orig_slot0 = g_snes->ram[0x0AD2u];
-        s_qc.orig_slotN = val;
-        g_snes->ram[0x0AD2u] = val;
-        g_snes->ram[0x0AD2u + (uint32_t)equipped_slot] = s_qc.orig_slot0;
-        s_qc.swapped = true;
+    /* Compute exact cursor index in $8E:9B3A's reverse-scanned Alchemy Ring. */
+    uint16_t ring_idx = 0;
+    for (int i = 8; i > equipped_slot; --i) {
+        uint8_t v = ram[0x0AD2u + (uint32_t)i];
+        if (v != 0xFFu && (v >> 1) < 35u) ring_idx++;
     }
+
+    /* Aim Boy's Ring straight at the Alchemy Ring (0x0002) and target spell cursor. */
+    wr16(ram, 0x4F19u, 0x0002u);
+    wr16(ram, 0x07EEu, ring_idx);
+
+    uint32_t dummy_lv = 0;
+    SoeQol_SampleAlchemyTotals(ram, &s_qc.start_ing, &s_qc.start_xp, &dummy_lv);
+    s_qc.ring_idx = ring_idx;
+    s_qc.open_btn = (rd16(ram, 0x0F42u) == 0x4F37u) ? SNES_PAD_X : SNES_PAD_Y;
+    s_qc.phase    = 1;
+    s_qc.timer    = 0;
     return true;
 }
 
-/* ── HD Rumble Read-Only State Watcher ───────────────────────────────────── */
+/* ── HD Rumble Read-Only State Watcher ─────────────────────────────────────
+ * Captures pre-frame state in SoeQol_BeforeFrame (AFTER SoeCheats_ApplyFrame)
+ * and compares in SoeQol_AfterFrame so attacks, hits taken, and Alchemy casts
+ * trigger HD Rumble reliably even when Infinite Stamina, God Mode, or 99
+ * Ingredients cheats are active! */
 typedef struct RumbleMonitor {
     bool     primed;
+    bool     pre_valid;
     uint16_t map_id;
-    uint16_t boy_hp;
-    uint16_t dog_hp;
-    uint16_t boy_chg;
-    uint16_t dog_chg;
+    uint16_t pre_boy_hp;
+    uint16_t pre_dog_hp;
+    uint16_t pre_boy_chg;
+    uint16_t pre_dog_chg;
+    uint32_t pre_ing_sum;
+    uint32_t pre_alch_xp;
+    uint32_t pre_alch_lv;
     uint32_t cooldown_frames;
 } RumbleMonitor;
 
 static RumbleMonitor s_rumble = { 0 };
 
+static void SoeQol_SampleAlchemyTotals(const uint8_t *ram,
+                                       uint32_t *out_ing,
+                                       uint32_t *out_xp,
+                                       uint32_t *out_lv) {
+    uint32_t ing = 0, xp = 0, lv = 0;
+    for (uint32_t a = 0x22FFu; a <= 0x2314u; ++a) ing += ram[a];
+    for (uint32_t i = 0; i < 35u; ++i) {
+        xp += rd16(ram, 0x2F52u + i * 2u);
+        lv += rd16(ram, 0x2F98u + i * 2u);
+    }
+    *out_ing = ing;
+    *out_xp  = xp;
+    *out_lv  = lv;
+}
+
 void SoeQol_OnReset(void) {
     SoeQol_CoopRestoreP1();
-    QuickCastRestoreSlots();
     s_qc.phase = 0;
     s_p2_prev_held = 0;
     s_p2_active = 0;
     s_prev_human_pad = 0;
+    s_sprint_toggled = true;
     s_rumble.primed = false;
+    s_rumble.pre_valid = false;
     s_rumble.cooldown_frames = 0;
     s_coop_hooks_installed = false;
     SoeQol_InstallHooks();
@@ -343,6 +412,9 @@ void SoeQol_OnReset(void) {
 
 void SoeQol_Init(void) {
     SoeQol_LoadConfig();
+    if (g_soe_qol.auto_sprint) {
+        SoeCheats_SetInstantCharge(true);
+    }
     SoeQol_OnReset();
 }
 
@@ -355,6 +427,9 @@ void SoeQol_SetCoop2P(bool enable) {
 
 void SoeQol_SetAutoSprint(bool enable) {
     g_soe_qol.auto_sprint = enable;
+    s_sprint_toggled = true;
+    /* Pairing Infinite Stamina with Auto-Sprint keeps running fluid without stalling. */
+    SoeCheats_SetInstantCharge(enable);
     SoeQol_SaveConfig();
 }
 
@@ -404,31 +479,60 @@ uint32_t SoeQol_FilterInput(uint32_t human_pad) {
 
     /* Advance active Quick-Cast sequence using native Ring Menu controls. */
     if (s_qc.phase > 0) {
-        const uint8_t *ram = g_snes->ram;
-        bool ring_open = (rd16(ram, 0x0BF8) != 0 || rd16(ram, 0x0BFA) != 0);
-        uint32_t atk_btn = snes16_bit_to_runner(rd16(ram, 0x0B25));
+        uint8_t *ram = g_snes->ram;
+        bool boy_ring_open = (rd16(ram, 0x143Au) == 0x4E89u);
+        uint32_t atk_btn = snes16_bit_to_runner(rd16(ram, 0x0B25u));
         if (atk_btn == 0) atk_btn = SNES_PAD_B;
+        const uint32_t menu_mask = SNES_PAD_Y | SNES_PAD_X | SNES_PAD_A | SNES_PAD_B |
+                                   SNES_PAD_L | SNES_PAD_R | SNES_PAD_UP | SNES_PAD_DOWN |
+                                   SNES_PAD_LEFT | SNES_PAD_RIGHT;
 
         s_qc.timer++;
         if (s_qc.phase == 1) {
-            /* Press Y to open Boy's Alchemy Ring (slot 0 is already our spell). */
-            pad = (pad & ~(SNES_PAD_X | SNES_PAD_A | SNES_PAD_B)) | SNES_PAD_Y;
-            if (s_qc.timer >= 3) {
+            /* Ensure Boy's Ring opens on Alchemy (0x0002) at our target spell cursor. */
+            wr16(ram, 0x4F19u, 0x0002u);
+            wr16(ram, 0x07EEu, s_qc.ring_idx);
+            pad = (pad & ~menu_mask) | s_qc.open_btn;
+            if (boy_ring_open || s_qc.timer >= 4) {
                 s_qc.phase = 2;
                 s_qc.timer = 0;
             }
         } else if (s_qc.phase == 2) {
-            /* Wait for Ring Menu open animation to settle. */
-            pad &= ~(SNES_PAD_Y | SNES_PAD_X | SNES_PAD_B | SNES_PAD_A);
-            if ((ring_open && s_qc.timer >= 14) || s_qc.timer >= 24) {
+            /* Wait for Ring Menu open animation (~24-26f) to fully settle so
+             * phase 3's B press always registers on the highlighted spell. */
+            pad &= ~menu_mask;
+            if (boy_ring_open && s_qc.timer >= 28) {
                 s_qc.phase = 3;
+                s_qc.timer = 0;
+            } else if (s_qc.timer >= 52) {
+                s_qc.phase = 0;
                 s_qc.timer = 0;
             }
         } else if (s_qc.phase == 3) {
-            /* Confirm slot 0 (B = action/cast in Secret of Evermore). */
-            pad = (pad & ~(SNES_PAD_Y | SNES_PAD_X)) | atk_btn;
-            if (s_qc.timer >= 3) {
-                QuickCastRestoreSlots();
+            /* Confirm highlighted spell (B = action/cast in Secret of Evermore). */
+            pad = (pad & ~menu_mask) | atk_btn;
+            if (s_qc.timer >= 4) {
+                s_qc.phase = 4;
+                s_qc.timer = 0;
+            }
+        } else if (s_qc.phase == 4) {
+            /* Wait briefly: untargeted spells spend ingredients / grant XP right
+             * away; targeted spells (Regrowth, Crush, Heal, ...) close the ring
+             * and show the target-selection arrow until B is pressed once more. */
+            pad &= ~menu_mask;
+            uint32_t cur_ing = 0, cur_xp = 0, cur_lv = 0;
+            SoeQol_SampleAlchemyTotals(ram, &cur_ing, &cur_xp, &cur_lv);
+            if (cur_ing < s_qc.start_ing || cur_xp > s_qc.start_xp) {
+                s_qc.phase = 0;
+                s_qc.timer = 0;
+            } else if (s_qc.timer >= 14) {
+                s_qc.phase = 5;
+                s_qc.timer = 0;
+            }
+        } else if (s_qc.phase == 5) {
+            /* Auto-confirm default target (Boy / nearest enemy) for targeted spells. */
+            pad = (pad & ~menu_mask) | atk_btn;
+            if (s_qc.timer >= 4) {
                 s_qc.phase = 0;
                 s_qc.timer = 0;
             }
@@ -436,16 +540,19 @@ uint32_t SoeQol_FilterInput(uint32_t human_pad) {
         return pad;
     }
 
-    /* 2. Auto-Sprint: inject configured Sprint button ($0B23) while walking. */
+    /* 2. Auto-Sprint (persistent Run/Walk toggle via Sprint button A). */
     if (g_soe_qol.auto_sprint && soe_in_active_gameplay(g_snes)) {
         const uint32_t dpad = SNES_PAD_UP | SNES_PAD_DOWN | SNES_PAD_LEFT | SNES_PAD_RIGHT;
-        uint32_t sprint_btn = snes16_bit_to_runner(rd16(g_snes->ram, 0x0B23));
-        uint32_t atk_btn    = snes16_bit_to_runner(rd16(g_snes->ram, 0x0B25));
+        uint32_t sprint_btn = snes16_bit_to_runner(rd16(g_snes->ram, 0x0B23u));
+        uint32_t atk_btn    = snes16_bit_to_runner(rd16(g_snes->ram, 0x0B25u));
         if (sprint_btn == 0) sprint_btn = SNES_PAD_A;
         if (atk_btn == 0)    atk_btn    = SNES_PAD_B;
-        if ((pad & dpad) && !(pad & atk_btn)) {
-            /* Holding Sprint button manually toggles back to walk speed. */
-            pad ^= sprint_btn;
+        if (newly & sprint_btn) {
+            s_sprint_toggled = !s_sprint_toggled;
+        }
+        pad &= ~sprint_btn;
+        if (s_sprint_toggled && (pad & dpad) && !(pad & atk_btn)) {
+            pad |= sprint_btn;
         }
     }
 
@@ -457,6 +564,31 @@ void SoeQol_BeforeFrame(Snes *snes) {
 
     /* Safety net: ensure P1 pad is never left swapped across frame boundaries. */
     if (s_p2_swapped) SoeQol_CoopRestoreP1();
+
+    /* Capture pre-frame rumble baseline AFTER SoeCheats_ApplyFrame() so rapid
+     * swings, hits, and Alchemy casts are detected even with Infinite Stamina,
+     * God Mode, or 99 Ingredients cheats enabled. */
+    if (snesrecomp_host_get_rumble_strength() > 0 && soe_in_gameplay(snes)) {
+        const uint8_t *ram = snes->ram;
+        uint16_t map_id = rd16(ram, 0x0ADBu);
+        if (!s_rumble.primed || map_id != s_rumble.map_id) {
+            s_rumble.primed    = true;
+            s_rumble.pre_valid = false;
+            s_rumble.map_id    = map_id;
+        } else {
+            s_rumble.pre_valid   = true;
+            s_rumble.pre_boy_hp  = rd16(ram, 0x4EB3u);
+            s_rumble.pre_dog_hp  = rd16(ram, 0x4F61u);
+            s_rumble.pre_boy_chg = rd16(ram, 0x4EB7u);
+            s_rumble.pre_dog_chg = rd16(ram, 0x4F65u);
+            SoeQol_SampleAlchemyTotals(ram, &s_rumble.pre_ing_sum,
+                                       &s_rumble.pre_alch_xp,
+                                       &s_rumble.pre_alch_lv);
+        }
+    } else {
+        s_rumble.primed    = false;
+        s_rumble.pre_valid = false;
+    }
 
     /* Faster Weapon Charge (Off / 2x Speed / Instant Max).
      * Verified from $8F:CD91..CDBB (Boy) and $8F:CECC..CEEE (Dog):
@@ -508,68 +640,66 @@ void SoeQol_AfterFrame(Snes *snes) {
     if (s_p2_swapped) SoeQol_CoopRestoreP1();
 
     /* Read-only HD Rumble watcher (zero WRAM writes; bit-exact safe). */
-    if (snesrecomp_host_get_rumble_strength() <= 0) {
-        s_rumble.primed = false;
+    if (snesrecomp_host_get_rumble_strength() <= 0 || !s_rumble.pre_valid || !soe_in_gameplay(snes)) {
         return;
     }
-    if (!soe_in_gameplay(snes)) {
-        s_rumble.primed = false;
+    if (g_ppu && ((g_ppu->bgmode & 7) != 1 || (g_ppu->inidisp & 0x80) != 0)) {
         return;
     }
 
     const uint8_t *ram = snes->ram;
-    uint16_t map_id  = rd16(ram, 0x0ADB);
-    uint16_t boy_hp  = rd16(ram, 0x4EB3);
-    uint16_t dog_hp  = rd16(ram, 0x4F61);
-    uint16_t boy_chg = rd16(ram, 0x4EB7);
-    uint16_t dog_chg = rd16(ram, 0x4F65);
-
-    if (s_rumble.cooldown_frames > 0) s_rumble.cooldown_frames--;
-
-    if (!s_rumble.primed || map_id != s_rumble.map_id) {
-        s_rumble.primed  = true;
-        s_rumble.map_id  = map_id;
-        s_rumble.boy_hp  = boy_hp;
-        s_rumble.dog_hp  = dog_hp;
-        s_rumble.boy_chg = boy_chg;
-        s_rumble.dog_chg = dog_chg;
+    uint16_t map_id  = rd16(ram, 0x0ADBu);
+    if (map_id != s_rumble.map_id) {
+        s_rumble.map_id    = map_id;
+        s_rumble.pre_valid = false;
         return;
     }
 
-    if (s_rumble.cooldown_frames == 0 && soe_in_active_gameplay(snes)) {
+    uint16_t boy_hp  = rd16(ram, 0x4EB3u);
+    uint16_t dog_hp  = rd16(ram, 0x4F61u);
+    uint16_t boy_chg = rd16(ram, 0x4EB7u);
+    uint16_t dog_chg = rd16(ram, 0x4F65u);
+    uint32_t ing_sum = 0, alch_xp = 0, alch_lv = 0;
+    SoeQol_SampleAlchemyTotals(ram, &ing_sum, &alch_xp, &alch_lv);
+
+    if (s_rumble.cooldown_frames > 0) s_rumble.cooldown_frames--;
+
+    if (s_rumble.cooldown_frames == 0) {
         /* 1. Boy took damage */
-        if (boy_hp < s_rumble.boy_hp && s_rumble.boy_hp <= 999u) {
-            uint16_t dmg = (uint16_t)(s_rumble.boy_hp - boy_hp);
-            float heavy = (dmg >= 25u) ? 0.95f : 0.72f;
-            snesrecomp_host_trigger_rumble(heavy, 0.55f, dmg >= 25u ? 200u : 140u);
+        if (boy_hp < s_rumble.pre_boy_hp && s_rumble.pre_boy_hp <= 999u) {
+            uint16_t dmg = (uint16_t)(s_rumble.pre_boy_hp - boy_hp);
+            float heavy = (dmg >= 25u) ? 0.95f : 0.75f;
+            snesrecomp_host_trigger_rumble(heavy, 0.60f, dmg >= 25u ? 200u : 140u);
             s_rumble.cooldown_frames = 8;
         }
         /* 2. Dog took damage */
-        else if (dog_hp < s_rumble.dog_hp && s_rumble.dog_hp <= 999u) {
-            snesrecomp_host_trigger_rumble(0.55f, 0.45f, 120u);
+        else if (dog_hp < s_rumble.pre_dog_hp && s_rumble.pre_dog_hp <= 999u) {
+            snesrecomp_host_trigger_rumble(0.60f, 0.48f, 125u);
             s_rumble.cooldown_frames = 8;
         }
-        /* 3. Charged weapon release (Lv1 >= 0x800, Lv2 >= 0xC00, Lv3 >= 0xF00) */
-        else if (s_rumble.boy_chg >= 0x0780u && boy_chg < 0x0400u) {
-            bool lv3 = (s_rumble.boy_chg >= 0x0F00u);
-            snesrecomp_host_trigger_rumble(lv3 ? 0.95f : 0.68f, lv3 ? 0.70f : 0.42f, lv3 ? 170u : 115u);
+        /* 3. Alchemy spell cast / landed (ingredient spent, XP gained, or level up) */
+        else if (ing_sum < s_rumble.pre_ing_sum ||
+                 alch_xp > s_rumble.pre_alch_xp ||
+                 alch_lv > s_rumble.pre_alch_lv) {
+            snesrecomp_host_trigger_rumble(0.68f, 0.82f, 185u);
+            s_rumble.cooldown_frames = 10;
+        }
+        /* 4. Charged weapon release (Lv1 >= 0x800, Lv2 >= 0xC00, Lv3 >= 0xF00) */
+        else if (s_rumble.pre_boy_chg >= 0x0780u && boy_chg < 0x0400u) {
+            bool lv3 = (s_rumble.pre_boy_chg >= 0x0F00u);
+            snesrecomp_host_trigger_rumble(lv3 ? 0.95f : 0.72f, lv3 ? 0.72f : 0.48f, lv3 ? 175u : 120u);
             s_rumble.cooldown_frames = 6;
-        } else if (s_rumble.dog_chg >= 0x0780u && dog_chg < 0x0400u) {
-            snesrecomp_host_trigger_rumble(0.60f, 0.40f, 110u);
+        } else if (s_rumble.pre_dog_chg >= 0x0780u && dog_chg < 0x0400u) {
+            snesrecomp_host_trigger_rumble(0.65f, 0.45f, 115u);
             s_rumble.cooldown_frames = 6;
         }
-        /* 4. Normal weapon swing / Dog bite release */
-        else if ((s_rumble.boy_chg >= 0x03E0u && boy_chg < 0x0180u) ||
-                 (s_rumble.dog_chg >= 0x03E0u && dog_chg < 0x0180u)) {
-            snesrecomp_host_trigger_rumble(0.24f, 0.30f, 55u);
+        /* 5. Normal weapon swing / Dog bite release */
+        else if ((s_rumble.pre_boy_chg >= 0x03E0u && boy_chg < 0x0200u) ||
+                 (s_rumble.pre_dog_chg >= 0x03E0u && dog_chg < 0x0200u)) {
+            snesrecomp_host_trigger_rumble(0.38f, 0.42f, 80u);
             s_rumble.cooldown_frames = 5;
         }
     }
-
-    s_rumble.boy_hp  = boy_hp;
-    s_rumble.dog_hp  = dog_hp;
-    s_rumble.boy_chg = boy_chg;
-    s_rumble.dog_chg = dog_chg;
 }
 
 /* ── Read-Only Alchemy & Sniff-Spot Queries ──────────────────────────────── */
@@ -611,7 +741,7 @@ void SoeQol_GetHudData(SoeHudData *out) {
     if (!out) return;
     memset(out, 0, sizeof(*out));
     out->sniff_dir = "None";
-    if (!g_snes || !g_snes->ram || !soe_in_gameplay(g_snes)) return;
+    if (!g_snes || !g_snes->ram || !soe_hud_visible(g_snes)) return;
 
     const uint8_t *ram = g_snes->ram;
     out->in_gameplay = true;

@@ -226,12 +226,34 @@ static bool SoeWidescreen_HasBottomCenterBg3(const Ppu *ppu) {
     return false;
 }
 
-static bool SoeWidescreen_IsHudPortraitOam(const Ppu *ppu, uint8_t slot, bool is_right) {
-    uint16_t xy = ppu->oam[(size_t)slot * 2u];
-    uint8_t x = (uint8_t)(xy & 0xFFu);
-    uint8_t y = (uint8_t)(xy >> 8);
-    if (y < 190u || y > 224u) return false;
-    return is_right ? (x >= 200u) : (x <= 48u);
+/* Locate Boy (left) or Dog (right) 16x16 HUD portrait OAM slot.
+ * In normal gameplay they live at slots 0 and 1, but when a Ring Menu opens,
+ * Ring icons allocate slots 0..N and shift the portraits down (e.g. 4/5 or
+ * 10/11). Scanning OAM keeps both portraits and BG3 HP frames corner-anchored
+ * in 16:9 instead of snapping back to 4:3 when menus open. */
+static int SoeWidescreen_FindHudPortraitOam(const Ppu *ppu, bool is_right) {
+    uint8_t expect_tile = is_right ? 0x82u : 0x80u;
+    for (int slot = 0; slot < 128; ++slot) {
+        uint8_t hi = ppu->highOam[slot >> 2];
+        uint8_t shift = (uint8_t)((slot & 3) * 2);
+        if ((hi >> shift) & 1u) continue;          /* must have high-X = 0 */
+        if (((hi >> (shift + 1)) & 1u) == 0u) continue; /* 16x16 portrait */
+
+        uint16_t xy = ppu->oam[(size_t)slot * 2u];
+        uint8_t x = (uint8_t)(xy & 0xFFu);
+        uint8_t y = (uint8_t)(xy >> 8);
+        if (y < 190u || y > 220u) continue;
+        if (is_right ? (x < 200u) : (x > 48u)) continue;
+
+        uint16_t ta = ppu->oam[(size_t)slot * 2u + 1u];
+        uint8_t tile = (uint8_t)(ta & 0xFFu);
+        uint8_t attr = (uint8_t)(ta >> 8);
+        if ((attr & 0x30u) != 0x30u) continue;     /* priority 3 (HUD) */
+        if (tile == expect_tile || slot == (is_right ? 1 : 0)) {
+            return slot;
+        }
+    }
+    return -1;
 }
 
 static bool SoeWidescreen_ComputeMargins(const Ppu *ppu, const Snes *snes,
@@ -468,16 +490,16 @@ void SoeWidescreen_ApplyPpu(Ppu *ppu, Snes *snes) {
     PpuSetExtraSideSpace(ppu, left, right, 0);
 
     /* Corner-anchored 16:9 HUD: split BG3 bottom status strip (rows 24..27,
-     * scanlines 192..224) and Boy/Dog OAM portrait slots (0 and 1) out to the
-     * visible 16:9 left/right edges while keeping dialog boxes centered. */
+     * scanlines 192..224) and Boy/Dog OAM portrait slots out to the visible
+     * 16:9 left/right edges while keeping dialog boxes centered. */
     if (g_soe_widescreen.hud_anchored && !SoeWidescreen_HasBottomCenterBg3(ppu)) {
-        bool shift_boy = SoeWidescreen_IsHudPortraitOam(ppu, 0, false);
-        bool shift_dog = SoeWidescreen_IsHudPortraitOam(ppu, 1, true);
-        if (shift_boy || shift_dog) {
+        int boy_slot = SoeWidescreen_FindHudPortraitOam(ppu, false);
+        int dog_slot = SoeWidescreen_FindHudPortraitOam(ppu, true);
+        if (boy_slot >= 0 || dog_slot >= 0) {
             PpuSetWidescreenLayerAnchorBand(ppu, 2 /* BG3 */, 192, 225, 112, 144);
             PpuSetWsHudOamBand(ppu, 225, 112, 144);
-            if (shift_boy) PpuSetWsHudOamShiftRange(ppu, 0, 1);
-            if (shift_dog) PpuSetWsHudOamShiftRange2(ppu, 1, 1);
+            if (boy_slot >= 0) PpuSetWsHudOamShiftRange(ppu, (uint8_t)boy_slot, 1);
+            if (dog_slot >= 0) PpuSetWsHudOamShiftRange2(ppu, (uint8_t)dog_slot, 1);
         }
     }
 }

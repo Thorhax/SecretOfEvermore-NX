@@ -736,9 +736,14 @@ void Activate(int dir /* -1 left, +1 right, 0 A/Enter/Tap */) {
                         g_api->set_rumble_strength((cur + (dir < 0 ? -1 : 1) + 3) % 3);
                     }
                     break;
-                case kCtrlAutoSprint:
-                    SoeQol_SetAutoSprint(!g_soe_qol.auto_sprint);
+                case kCtrlAutoSprint: {
+                    bool next = !g_soe_qol.auto_sprint;
+                    SoeQol_SetAutoSprint(next);
+                    ShowToast(next
+                        ? "Auto-Sprint ON (+ Infinite Stamina) — tap A for Walk/Run"
+                        : "Auto-Sprint OFF (Infinite Stamina OFF)");
                     break;
+                }
                 case kCtrlFastCharge: {
                     int next = (g_soe_qol.fast_charge + (dir < 0 ? -1 : 1) + 3) % 3;
                     SoeQol_SetFastCharge(next);
@@ -1096,8 +1101,8 @@ void DrawControlsPage(float row) {
                kCtrlRumble, row);
 
     if (g_soe_qol.auto_sprint) ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(140, 235, 150, 255));
-    RowSetting("Auto-Sprint",
-               std::string("<  ") + (g_soe_qol.auto_sprint ? "Enabled" : "Disabled") + "  >",
+    RowSetting("Auto-Sprint (+ Inf. Stamina)",
+               std::string("<  ") + (g_soe_qol.auto_sprint ? "Enabled (A Toggles)" : "Disabled") + "  >",
                kCtrlAutoSprint, row);
     if (g_soe_qol.auto_sprint) ImGui::PopStyleColor();
 
@@ -1290,11 +1295,15 @@ void DrawOverlayUi(float fps, uint32_t now_ms, ImTextureID thumb_tex) {
 #if defined(__SWITCH__)
         if (g_page == Page::Main)
             CenteredText("D-Pad / Touch  Select   |   A  Open   |   B  Close   |   Minus+Plus  Toggle");
+        else if (g_page == Page::Controls)
+            CenteredText("Alchemy Ring: Y (X as Dog) + Up/Down   |   Quick-Cast: L+X / L+Y   |   B  Back");
         else
             CenteredText("Left / Right or Tap  Change   |   A  Confirm   |   B  Back");
 #else
         if (g_page == Page::Main)
             CenteredText("Arrows / Click  Select   |   Enter / A  Open   |   Esc / B  Close   |   F7  Toggle");
+        else if (g_page == Page::Controls)
+            CenteredText("Alchemy Ring: Y (X as Dog) + Up/Down   |   Quick-Cast: L+X / L+Y   |   Esc  Back");
         else
             CenteredText("Left / Right or Click  Change   |   Enter / A  Confirm   |   Esc / B  Back");
 #endif
