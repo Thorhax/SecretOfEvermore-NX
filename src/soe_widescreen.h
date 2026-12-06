@@ -29,7 +29,7 @@ extern SoeWidescreenConfig g_soe_widescreen;
 void SoeWidescreen_Init(void);
 void SoeWidescreen_InstallOamHooks(void);
 void SoeWidescreen_ResetOamHooks(void);
-void SoeWidescreen_BeginFrame(void);
+void SoeWidescreen_BeginFrame(struct Snes *snes);
 void SoeWidescreen_SetEnabled(bool enabled);
 void SoeWidescreen_SetAspect(SoeAspectMode aspect);
 void SoeWidescreen_SetPrestreamTiles(bool enabled);

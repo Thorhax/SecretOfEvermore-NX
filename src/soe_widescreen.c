@@ -509,22 +509,38 @@ void SoeWidescreen_ResetOamHooks(void) {
     memset(s_ws_prev_slot_mask, 0, sizeof(s_ws_prev_slot_mask));
 }
 
-void SoeWidescreen_BeginFrame(void) {
-    /* Called at V=225 immediately before this field's VBlank NMI DMAs WRAM
-     * OAM ($ABDE) into ppu->oam. Promote the slots built during the previous
-     * active display into s_ws_prev_slot_* so ApplyPpu validates the exact
-     * OAM table currently in ppu->oam. */
-    memcpy(s_ws_prev_slot_true_x, s_ws_slot_true_x, sizeof(s_ws_slot_true_x));
-    memcpy(s_ws_prev_slot_sz, s_ws_slot_sz, sizeof(s_ws_slot_sz));
-    memcpy(s_ws_prev_slot_mask, s_ws_slot_mask, sizeof(s_ws_slot_mask));
-    memset(s_ws_slot_mask, 0, sizeof(s_ws_slot_mask));
-    s_ws_oam_ctx.active = false;
+void SoeWidescreen_BeginFrame(Snes *snes) {
+    /* Called at V=225 immediately before this field's VBlank NMI.
+     * Secret of Evermore's NMI ($80:8255) only DMAs WRAM OAM ($ABDE) into
+     * ppu->oam when $0F3A == 0 and $00D9 != 0. On lag frames ($00D9 == 0,
+     * including when the CPU is mid-$80:9040 across V=225), NMI skips OAM DMA
+     * and keeps the previous completed frame's OAM in ppu->oam. Never clear
+     * s_ws_oam_ctx.active here: an in-progress $80:9040 call must keep its
+     * shift context across VBlank so OamPostHook unshifts it cleanly on RTL
+     * instead of leaving an enemy stranded at center-screen X=128. */
+    if (!snes) return;
+    uint8_t nmi_skip = snes->ram[0x0F3Au];
+    uint16_t frame_ready = soe_wram_u16(snes->ram, 0x00D9u);
+    if (nmi_skip == 0 && frame_ready != 0) {
+        memcpy(s_ws_prev_slot_true_x, s_ws_slot_true_x, sizeof(s_ws_slot_true_x));
+        memcpy(s_ws_prev_slot_sz, s_ws_slot_sz, sizeof(s_ws_slot_sz));
+        memcpy(s_ws_prev_slot_mask, s_ws_slot_mask, sizeof(s_ws_slot_mask));
+        memset(s_ws_slot_mask, 0, sizeof(s_ws_slot_mask));
+    }
 }
 
 static void SoeWidescreen_OamPreHook(CpuState *cpu, uint32_t pc24) {
     (void)pc24;
     if (!cpu || !g_snes || !g_ppu) return;
-    if (s_ws_oam_ctx.active) return;
+    if (s_ws_oam_ctx.active) {
+        /* Defensive recovery: if a previous call somehow unwound past entry_s
+         * without hitting a hooked RTL, discard the stale context instead of
+         * staying wedged. */
+        if (cpu->S >= s_ws_oam_ctx.entry_s)
+            s_ws_oam_ctx.active = false;
+        else
+            return;
+    }
 
     int left = 0, right = 0;
     if (!SoeWidescreen_ComputeMargins(g_ppu, g_snes, false, &left, &right,
@@ -689,14 +705,15 @@ void SoeWidescreen_InstallOamHooks(void) {
 void SoeWidescreen_ApplyPpu(Ppu *ppu, Snes *snes) {
     if (!ppu) return;
 
-    /* Guard against any mid-frame abort leaving an active OAM shift context. */
-    s_ws_oam_ctx.active = false;
-
-    /* Always reset OAM HUD shift slots before computing this frame's policy. */
+    /* Always reset OAM HUD shift slots and strict right-margin hints before
+     * computing this frame's policy. Do NOT clear s_ws_oam_ctx.active here:
+     * on busy frames the beam can reach V=225 mid-$80:9040, and wiping the
+     * active shift context would strand the in-progress sprite at X=128. */
     PpuSetWsHudOamBand(ppu, 0, 0, 0);
     PpuSetWsHudOamShiftRange(ppu, 0, 0);
     PpuSetWsHudOamShiftRange2(ppu, 0, 0);
     PpuSetWsBg3BandShift(ppu, 0, 0, 0, -1);
+    PpuWsSetOamRightHints(ppu, NULL);
 
     if (!g_soe_widescreen.enabled || g_soe_widescreen.aspect != SOE_ASPECT_16_9) {
         memset(s_ws_prev_slot_mask, 0, sizeof(s_ws_prev_slot_mask));
@@ -717,9 +734,12 @@ void SoeWidescreen_ApplyPpu(Ppu *ppu, Snes *snes) {
     }
 
     /* Re-validate any OAM slot unshifted for this rendered frame against the
-     * final rendered left/right margins so camera motion near a map edge can
-     * never make PpuDecodeOamX wrap a right-margin sprite (x >= 256+right)
-     * onto the opposite side of the screen. */
+     * final rendered left/right margins and build the strict right-margin hint
+     * bitset so unhooked/left-parked OAM slots (raw 9-bit X in [256..256+right)
+     * that hardware decodes negatively as x-512) can never ghost into the right
+     * 16:9 margin. */
+    uint8_t right_hints[16];
+    memset(right_hints, 0, sizeof(right_hints));
     for (int w = 0; w < 4; ++w) {
         uint32_t m = s_ws_prev_slot_mask[w];
         while (m) {
@@ -732,6 +752,8 @@ void SoeWidescreen_ApplyPpu(Ppu *ppu, Snes *snes) {
                 ppu->oam[(size_t)s * 2u] = (uint16_t)((ppu->oam[(size_t)s * 2u] & 0x00FFu) | 0xE000u);
                 uint8_t bit_pos = (uint8_t)((s & 3) * 2);
                 ppu->highOam[s >> 2] &= (uint8_t)~(1u << bit_pos);
+            } else if (tx >= 256) {
+                right_hints[s >> 3] |= (uint8_t)(1u << (s & 7));
             }
         }
     }
@@ -743,6 +765,7 @@ void SoeWidescreen_ApplyPpu(Ppu *ppu, Snes *snes) {
 
     PpuSetExtraSpaceCentered(ppu, extra);
     PpuSetExtraSideSpaceCentered(ppu, left, right, 0);
+    PpuWsSetOamRightHints(ppu, right_hints);
 
     /* Corner-anchored 16:9 HUD: split BG3 bottom status strip (rows 24..27,
      * scanlines 192..224) and Boy/Dog OAM portrait slots out to the visible
