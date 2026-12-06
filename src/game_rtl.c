@@ -15,9 +15,10 @@
 static void GameInitialize(void)
 {
     /* Bounce exclusions (run via cycle-accurate byte interpreter):
-     * - $80:8507 (DisableIrqHandler) and $80:8523 (SetIrqHandler): toggle
-     *   $4200/$4207-$4209 under PHP/SEI/PLP; prevents mid-frame IRQ/OAM-DMA
-     *   skew (Stats "[R] OTHER PLAYER" & HUD portrait glitches).
+     * - $80:8507 (DisableIrqHandler), $80:8523 (SetIrqHandler), and $80:8552
+     *   (SetIrqHandler2): toggle $4200/$4207-$4209 under PHP/SEI/PLP; prevents
+     *   mid-frame IRQ/OAM-DMA skew (Stats "[R] OTHER PLAYER", HUD portraits,
+     *   and Volcano Crater / Mode 7 skybox parallax splits).
      * - $80:9040 and its direct AOT caller $80:96BB: kept in the interpreter so
      *   SoeWidescreen's non-invasive pre/post OAM hooks extend all 16:9 sprites
      *   across [-64..+319] without mutating ROM or generated AOT code.
@@ -26,6 +27,7 @@ static void GameInitialize(void)
     static const uint32_t kLleBounceExclusions[] = {
         0x808507u,
         0x808523u,
+        0x808552u,
         0x809040u,
         0x8096BBu,
         0x8CF121u,

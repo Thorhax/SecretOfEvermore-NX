@@ -30,19 +30,48 @@ index 6f025b5..1c7d036 100644
      endif()
      # Run-ahead and rewind are the host's (snes_runahead.c, snes_rewind.c,
 diff --git a/runner/src/beam_frame_driver.c b/runner/src/beam_frame_driver.c
-index d6086b3..c6eadd9 100644
+index d6086b3..b767eab 100644
 --- a/runner/src/beam_frame_driver.c
 +++ b/runner/src/beam_frame_driver.c
-@@ -174,7 +174,7 @@ void snes_beam_frame_driver_run_frame(void) {
-       (void)interp_bridge_run_until_quiescent(&g_cpu, s_resume_pc);
-       interp_bridge_set_master_deadline(0);
-       update_resume_pc();
+@@ -170,12 +170,31 @@ void snes_beam_frame_driver_run_frame(void) {
+     if (s_wai_halted && irq_line_asserted())
+       s_wai_halted = false;
+     if (!s_wai_halted && !irq_wanted()) {
+-      interp_bridge_set_master_deadline(frame_end);
+-      (void)interp_bridge_run_until_quiescent(&g_cpu, s_resume_pc);
+-      interp_bridge_set_master_deadline(0);
+-      update_resume_pc();
 -      if (interp_bridge_lle_took_wai())
-+      if (interp_bridge_lle_took_wai() || interp_bridge_lle_took_quiescent())
-         s_wai_halted = true;
+-        s_wai_halted = true;
++      /* Cap the active AOT slice at the next armed raster IRQ (when I is clear)
++       * so compiled loops yield on the target scanline instead of running past
++       * a mid-frame H/V-IRQ split (e.g. skybox/parallax splits) and delivering
++       * the IRQ several scanlines late. */
++      uint64_t slice_end = frame_end;
++      if (!g_cpu._flag_I) {
++        if (beam_debt())
++          snes_sync_master_clock(g_snes, g_cpu.master_cycles);
++        if (!irq_wanted()) {
++          to_irq = snes_master_clocks_until_irq(g_snes);
++          if (to_irq) {
++            uint64_t irq_at = g_cpu.master_cycles + (uint64_t)to_irq + 1u;
++            if (irq_at < slice_end)
++              slice_end = irq_at;
++          }
++        }
++      }
++      if (!irq_wanted()) {
++        interp_bridge_set_master_deadline(slice_end);
++        (void)interp_bridge_run_until_quiescent(&g_cpu, s_resume_pc);
++        interp_bridge_set_master_deadline(0);
++        update_resume_pc();
++        if (interp_bridge_lle_took_wai() || interp_bridge_lle_took_quiescent())
++          s_wai_halted = true;
++      }
      }
      /* Past the boundary, an interrupt belongs to the next frame. Delivering
-@@ -206,9 +206,16 @@ void snes_beam_frame_driver_run_frame(void) {
+      * one with the deadline already spent made the handler yield on its first
+@@ -206,9 +225,16 @@ void snes_beam_frame_driver_run_frame(void) {
      to_irq = snes_master_clocks_until_irq(g_snes);
      if (to_irq)
        to_irq += 1;
@@ -62,7 +91,7 @@ index d6086b3..c6eadd9 100644
      if (next > frame_end)
        next = frame_end;
      advance_parked(next);
-@@ -268,4 +275,35 @@ void snes_beam_frame_driver_draw_ppu_frame_observed(
+@@ -268,4 +294,35 @@ void snes_beam_frame_driver_draw_ppu_frame_observed(
  void snes_beam_frame_driver_reset(void) {
    s_resume_pc = 0;
    s_wai_halted = false;
