@@ -30,10 +30,28 @@ index 6f025b5..1c7d036 100644
      endif()
      # Run-ahead and rewind are the host's (snes_runahead.c, snes_rewind.c,
 diff --git a/runner/src/beam_frame_driver.c b/runner/src/beam_frame_driver.c
-index d6086b3..b767eab 100644
+index d6086b3..8d916c1 100644
 --- a/runner/src/beam_frame_driver.c
 +++ b/runner/src/beam_frame_driver.c
-@@ -170,12 +170,31 @@ void snes_beam_frame_driver_run_frame(void) {
+@@ -148,10 +148,16 @@ void snes_beam_frame_driver_run_frame(void) {
+   /* NMITIMEN gates NMI; nothing is delivered before reset has run, since
+    * there is no instruction stream to interrupt yet. */
+   if (!booting && g_snes->nmiEnabled) {
++    uint64_t nmi_overshoot = beam_debt();
++    if (nmi_overshoot)
++      g_cpu.master_cycles -= nmi_overshoot;
+     g_snes->inNmi = true;
+     s_wai_halted = false;
+-    run_interrupt(nmi_vector(), frame_end);
++    run_interrupt(nmi_vector(),
++                  frame_end > nmi_overshoot ? (frame_end - nmi_overshoot) : frame_end);
+     g_snes->inNmi = false;
++    if (nmi_overshoot)
++      g_cpu.master_cycles += nmi_overshoot;
+   }
+ 
+   /* Run out the field, taking each interrupt at the beam position it latches
+@@ -170,12 +176,28 @@ void snes_beam_frame_driver_run_frame(void) {
      if (s_wai_halted && irq_line_asserted())
        s_wai_halted = false;
      if (!s_wai_halted && !irq_wanted()) {
@@ -43,21 +61,18 @@ index d6086b3..b767eab 100644
 -      update_resume_pc();
 -      if (interp_bridge_lle_took_wai())
 -        s_wai_halted = true;
-+      /* Cap the active AOT slice at the next armed raster IRQ (when I is clear)
-+       * so compiled loops yield on the target scanline instead of running past
-+       * a mid-frame H/V-IRQ split (e.g. skybox/parallax splits) and delivering
-+       * the IRQ several scanlines late. */
++      /* Cap the active AOT slice at the next armed raster IRQ so compiled
++       * loops yield on the target scanline instead of running past a mid-frame
++       * H/V-IRQ split (even if the slice started inside a brief SEI block). */
 +      uint64_t slice_end = frame_end;
-+      if (!g_cpu._flag_I) {
-+        if (beam_debt())
-+          snes_sync_master_clock(g_snes, g_cpu.master_cycles);
-+        if (!irq_wanted()) {
-+          to_irq = snes_master_clocks_until_irq(g_snes);
-+          if (to_irq) {
-+            uint64_t irq_at = g_cpu.master_cycles + (uint64_t)to_irq + 1u;
-+            if (irq_at < slice_end)
-+              slice_end = irq_at;
-+          }
++      if (beam_debt())
++        snes_sync_master_clock(g_snes, g_cpu.master_cycles);
++      if (!irq_wanted() && !g_snes->inIrq) {
++        to_irq = snes_master_clocks_until_irq(g_snes);
++        if (to_irq) {
++          uint64_t irq_at = g_cpu.master_cycles + (uint64_t)to_irq + 1u;
++          if (irq_at < slice_end)
++            slice_end = irq_at;
 +        }
 +      }
 +      if (!irq_wanted()) {
@@ -71,7 +86,29 @@ index d6086b3..b767eab 100644
      }
      /* Past the boundary, an interrupt belongs to the next frame. Delivering
       * one with the deadline already spent made the handler yield on its first
-@@ -206,9 +225,16 @@ void snes_beam_frame_driver_run_frame(void) {
+@@ -185,8 +207,20 @@ void snes_beam_frame_driver_run_frame(void) {
+     if (g_cpu.master_cycles >= frame_end)
+       break;
+     if (irq_wanted()) {
++      /* Run the raster IRQ handler from the exact hardware latch position
++       * (beamMasterLast), not inflated by mainline AOT basic-block overshoot.
++       * Otherwise a few hundred clocks of overshoot pushes an H=$80 split's
++       * PPU write past H=1364 into V+1 (1-line tear) or pushes a tight V=1->V=2
++       * chained IRQ past V=2 (dropping the entire skybox chain for a frame).
++       * Restore the overshoot afterward so total CPU time is conserved. */
++      uint64_t overshoot = beam_debt();
++      if (overshoot)
++        g_cpu.master_cycles -= overshoot;
+       s_wai_halted = false;
+-      run_interrupt(irq_vector(), frame_end);
++      run_interrupt(irq_vector(),
++                    frame_end > overshoot ? (frame_end - overshoot) : frame_end);
++      if (overshoot)
++        g_cpu.master_cycles += overshoot;
+       continue;
+     }
+     /* Pay the beam what it owes first: those clocks can latch the next
+@@ -206,9 +240,16 @@ void snes_beam_frame_driver_run_frame(void) {
      to_irq = snes_master_clocks_until_irq(g_snes);
      if (to_irq)
        to_irq += 1;
@@ -91,7 +128,7 @@ index d6086b3..b767eab 100644
      if (next > frame_end)
        next = frame_end;
      advance_parked(next);
-@@ -268,4 +294,35 @@ void snes_beam_frame_driver_draw_ppu_frame_observed(
+@@ -268,4 +309,35 @@ void snes_beam_frame_driver_draw_ppu_frame_observed(
  void snes_beam_frame_driver_reset(void) {
    s_resume_pc = 0;
    s_wai_halted = false;
