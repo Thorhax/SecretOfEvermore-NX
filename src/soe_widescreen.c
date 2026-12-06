@@ -99,12 +99,108 @@ static bool SoeWidescreen_IsGameplay(Ppu *ppu, Snes *snes) {
     return true;
 }
 
+/* Pre-stream strictly off-screen 16x16 map tiles for a single BG layer (BG1 or
+ * BG2) into its 32x32 (512x512 px) VRAM tilemap ring from WRAM bank $7F.
+ * Supports both 1:1 world layers and independently-scrolling parallax layers
+ * (e.g. 1.25x Jungle overhead leaf canopies on BG1). When verify_vram_match is
+ * set (layer scroll differs from world camera), checks the native 4:3 interior
+ * VRAM against $7F:0000 first so giant BG boss arenas (Thraxx, Megataur,
+ * Mungola, Aquagoth, Vigor, Carltron's Robot) are never touched. */
+static void SoeWidescreen_PrestreamLayer(Ppu *ppu, const uint8_t *ram7f,
+                                         uint32_t bg_base, uint32_t rec_delta,
+                                         uint16_t map_tiles_w, uint16_t map_tiles_h,
+                                         int tx_min, int tx_max,
+                                         int layer_x, int layer_y,
+                                         int left_px, int right_px,
+                                         bool verify_vram_match) {
+    if (layer_x < 0 || layer_y < 0) return;
+    int tx_cam = layer_x >> 4;
+    int ty_cam = layer_y >> 4;
+    if (tx_cam >= (int)map_tiles_w || ty_cam >= (int)map_tiles_h) return;
+
+    if (verify_vram_match) {
+        int vx0 = tx_cam + 1;
+        int vx1 = tx_cam + 14;
+        int vy0 = ty_cam + 1;
+        int vy1 = ty_cam + 12;
+        if (vx0 < 0) vx0 = 0;
+        if (vy0 < 0) vy0 = 0;
+        if (vx1 >= (int)map_tiles_w) vx1 = (int)map_tiles_w - 1;
+        if (vy1 >= (int)map_tiles_h) vy1 = (int)map_tiles_h - 1;
+        int checked = 0;
+        int mismatches = 0;
+        for (int ty = vy0; ty <= vy1; ++ty) {
+            uint32_t row_off = (uint32_t)ty * (uint32_t)map_tiles_w;
+            uint32_t vrow = ((uint32_t)(ty & 31)) << 5;
+            for (int tx = vx0; tx <= vx1; ++tx) {
+                uint16_t rec_off = soe_wram_u16(ram7f, (row_off + (uint32_t)tx) * 2u);
+                if (rec_off > 0xFFFCu) return;
+                uint16_t expect = soe_wram_u16(ram7f, (uint32_t)rec_off + rec_delta);
+                uint32_t vidx = vrow + (uint32_t)(tx & 31);
+                ++checked;
+                if (ppu->vram[bg_base + vidx] != expect) {
+                    if (++mismatches > 4) return;
+                }
+            }
+        }
+        if (checked < 64) return;
+    }
+
+    int ty_start = ty_cam > 0 ? ty_cam - 1 : 0;
+    int ty_end = ty_cam + 15;
+    if (ty_end >= (int)map_tiles_h) ty_end = (int)map_tiles_h - 1;
+
+    /* Left margin: all visible tile columns strictly left of tx_cam (up to 8
+     * tiles when asymmetrically edge-clamped at a room's right boundary). */
+    if (left_px > 0) {
+        int left_edge_px = layer_x - left_px;
+        int tx_l0 = (left_edge_px > 0) ? (left_edge_px >> 4) : 0;
+        if (tx_l0 < tx_min) tx_l0 = tx_min;
+        int tx_l1 = tx_cam - 1;
+        if (tx_l1 > tx_max) tx_l1 = tx_max;
+        for (int ty = ty_start; ty <= ty_end; ++ty) {
+            uint32_t row_off = (uint32_t)ty * (uint32_t)map_tiles_w;
+            uint32_t vrow = ((uint32_t)(ty & 31)) << 5;
+            for (int tx = tx_l0; tx <= tx_l1; ++tx) {
+                uint16_t rec_off = soe_wram_u16(ram7f, (row_off + (uint32_t)tx) * 2u);
+                if (rec_off <= 0xFFFCu) {
+                    uint32_t vidx = vrow + (uint32_t)(tx & 31);
+                    ppu->vram[bg_base + vidx] = soe_wram_u16(ram7f, (uint32_t)rec_off + rec_delta);
+                }
+            }
+        }
+    }
+
+    /* Right margin: all visible tile columns from tx_cam + 16 out to the
+     * visible 16:9 right edge (up to 8 tiles when edge-clamped on the left).
+     * Always include tx_cam + 16 so vertical scrolling never leaves a 1-tile
+     * seam between native row streaming and the widened right margin. */
+    if (right_px > 0) {
+        int tx_r0 = tx_cam + 16;
+        if (tx_r0 < tx_min) tx_r0 = tx_min;
+        int right_edge_px = layer_x + 256 + right_px - 1;
+        int tx_r1 = (right_edge_px >= 0) ? (right_edge_px >> 4) : 0;
+        if (tx_r1 > tx_max) tx_r1 = tx_max;
+        for (int ty = ty_start; ty <= ty_end; ++ty) {
+            uint32_t row_off = (uint32_t)ty * (uint32_t)map_tiles_w;
+            uint32_t vrow = ((uint32_t)(ty & 31)) << 5;
+            for (int tx = tx_r0; tx <= tx_r1; ++tx) {
+                uint16_t rec_off = soe_wram_u16(ram7f, (row_off + (uint32_t)tx) * 2u);
+                if (rec_off <= 0xFFFCu) {
+                    uint32_t vidx = vrow + (uint32_t)(tx & 31);
+                    ppu->vram[bg_base + vidx] = soe_wram_u16(ram7f, (uint32_t)rec_off + rec_delta);
+                }
+            }
+        }
+    }
+}
+
 /* Pre-stream strictly off-screen 16x16 map tiles into the 32x32 (512x512 px)
  * BG1 and BG2 VRAM tilemap rings from the decompressed map table in WRAM bank
  * $7F ($7F:0000). Native SNES only streams ~17 columns around the 256px view;
  * writing every visible side-margin column (up to 8 tiles when edge-clamped
  * asymmetrically, total <= 25 columns inside the 32-tile ring) fills the full
- * 384x224 16:9 field while staying strictly inside [room_left .. room_right). */
+ * 384x224 16:9 field for both 1:1 ground layers and parallax canopy layers. */
 static void SoeWidescreen_PrestreamTiles(Ppu *ppu, Snes *snes,
                                          uint16_t map_w_px,
                                          uint16_t room_left, uint16_t room_right,
@@ -129,79 +225,42 @@ static void SoeWidescreen_PrestreamTiles(Ppu *ppu, Snes *snes,
         bg2_base + 1024u > 0x8000u)
         return;
 
-    /* Boss-arena & parallax guard: giant BG bosses (Thraxx, Megataur, Mungola,
-     * Aquagoth, Vigor, Carltron's Robot) animate BG1 with an independent scroll
-     * offset. Only pre-stream a BG layer whose scroll tracks the rendered world
-     * camera (within +/-24px for screen shake or fast camera pans), protecting
-     * boss VRAM tilemaps. */
-    int dx1 = (int)((ppu->hScroll[0] - cam_x) & 0x1FFu);
-    if (dx1 > 256) dx1 -= 512;
-    int dy1 = (int)((ppu->vScroll[0] - cam_y) & 0x1FFu);
-    if (dy1 > 256) dy1 -= 512;
-    int dx2 = (int)((ppu->hScroll[1] - cam_x) & 0x1FFu);
-    if (dx2 > 256) dx2 -= 512;
-    int dy2 = (int)((ppu->vScroll[1] - cam_y) & 0x1FFu);
-    if (dy2 > 256) dy2 -= 512;
-    bool write_bg1 = (dx1 >= -24 && dx1 <= 24 && dy1 >= -24 && dy1 <= 24);
-    bool write_bg2 = (dx2 >= -24 && dx2 <= 24 && dy2 >= -24 && dy2 <= 24);
-    if (!write_bg1 && !write_bg2) return;
-
     const uint8_t *ram7f = snes->ram + 0x10000;
-    int tx_cam = (int)(cam_x >> 4);
-    int ty_cam = (int)(cam_y >> 4);
-    int ty_start = ty_cam > 0 ? ty_cam - 1 : 0;
-    int ty_end = ty_cam + 15;
-    if (ty_end >= (int)map_tiles_h) ty_end = (int)map_tiles_h - 1;
-
     int tx_room_min = (int)(room_left >> 4);
     int tx_room_max = (room_right > 0) ? (int)((room_right - 1u) >> 4) : ((int)map_tiles_w - 1);
     if (tx_room_min < 0) tx_room_min = 0;
     if (tx_room_max >= (int)map_tiles_w) tx_room_max = (int)map_tiles_w - 1;
 
-    /* Left margin: all visible tile columns strictly left of tx_cam (up to 8
-     * tiles when asymmetrically edge-clamped at a room's right boundary). */
-    if (left_px > 0) {
-        int left_edge_px = (int)cam_x - left_px;
-        int tx_l0 = (left_edge_px > 0) ? (left_edge_px >> 4) : 0;
-        if (tx_l0 < tx_room_min) tx_l0 = tx_room_min;
-        int tx_l1 = tx_cam - 1;
-        if (tx_l1 > tx_room_max) tx_l1 = tx_room_max;
-        for (int ty = ty_start; ty <= ty_end; ++ty) {
-            uint32_t row_off = (uint32_t)ty * (uint32_t)map_tiles_w;
-            uint32_t vrow = ((uint32_t)(ty & 31)) << 5;
-            for (int tx = tx_l0; tx <= tx_l1; ++tx) {
-                uint16_t rec_off = soe_wram_u16(ram7f, (row_off + (uint32_t)tx) * 2u);
-                if (rec_off <= 0xFFFCu) {
-                    uint32_t vidx = vrow + (uint32_t)(tx & 31);
-                    if (write_bg1) ppu->vram[bg1_base + vidx] = soe_wram_u16(ram7f, rec_off);
-                    if (write_bg2) ppu->vram[bg2_base + vidx] = soe_wram_u16(ram7f, (uint32_t)rec_off + 2u);
-                }
-            }
-        }
-    }
+    /* Stream BG1 ($010E/$0110, rec+0) and BG2 ($0112/$0114, rec+2) each at its
+     * own exact rendered world scroll. Parallax layers (e.g. 1.25x overhead
+     * foliage on BG1) use the full [0 .. map_tiles_w-1] tilemap extent and
+     * verify interior VRAM parity against $7F:0000 to protect BG boss arenas. */
+    static const uint16_t kScrollXAddr[2] = { 0x010Eu, 0x0112u };
+    static const uint16_t kScrollYAddr[2] = { 0x0110u, 0x0114u };
+    const uint32_t bg_bases[2] = { bg1_base, bg2_base };
 
-    /* Right margin: all visible tile columns from tx_cam + 16 out to the
-     * visible 16:9 right edge (up to 8 tiles when edge-clamped on the left).
-     * Always include tx_cam + 16 so vertical scrolling never leaves a 1-tile
-     * seam between native row streaming and the widened right margin. */
-    if (right_px > 0) {
-        int tx_r0 = tx_cam + 16;
-        if (tx_r0 < tx_room_min) tx_r0 = tx_room_min;
-        int right_edge_px = (int)cam_x + 256 + right_px - 1;
-        int tx_r1 = (right_edge_px >= 0) ? (right_edge_px >> 4) : 0;
-        if (tx_r1 > tx_room_max) tx_r1 = tx_room_max;
-        for (int ty = ty_start; ty <= ty_end; ++ty) {
-            uint32_t row_off = (uint32_t)ty * (uint32_t)map_tiles_w;
-            uint32_t vrow = ((uint32_t)(ty & 31)) << 5;
-            for (int tx = tx_r0; tx <= tx_r1; ++tx) {
-                uint16_t rec_off = soe_wram_u16(ram7f, (row_off + (uint32_t)tx) * 2u);
-                if (rec_off <= 0xFFFCu) {
-                    uint32_t vidx = vrow + (uint32_t)(tx & 31);
-                    if (write_bg1) ppu->vram[bg1_base + vidx] = soe_wram_u16(ram7f, rec_off);
-                    if (write_bg2) ppu->vram[bg2_base + vidx] = soe_wram_u16(ram7f, (uint32_t)rec_off + 2u);
-                }
-            }
-        }
+    for (int layer = 0; layer < 2; ++layer) {
+        uint16_t wx = soe_wram_u16(snes->ram, kScrollXAddr[layer]);
+        uint16_t wy = soe_wram_u16(snes->ram, kScrollYAddr[layer]);
+        int dx = (int)((ppu->hScroll[layer] - wx) & 0x1FFu);
+        if (dx > 256) dx -= 512;
+        int dy = (int)((ppu->vScroll[layer] - wy) & 0x1FFu);
+        if (dy > 256) dy -= 512;
+        if (dx < -24 || dx > 24 || dy < -24 || dy > 24)
+            continue;
+
+        int rx = (int)(int16_t)wx + dx;
+        int ry = (int)(int16_t)wy + 1 + dy;
+        bool is_1to1 = (rx >= (int)cam_x - 24 && rx <= (int)cam_x + 24 &&
+                        ry >= (int)cam_y - 24 && ry <= (int)cam_y + 24);
+        int tx_min = is_1to1 ? tx_room_min : 0;
+        int tx_max = is_1to1 ? tx_room_max : ((int)map_tiles_w - 1);
+
+        SoeWidescreen_PrestreamLayer(ppu, ram7f, bg_bases[layer],
+                                     (uint32_t)layer * 2u,
+                                     map_tiles_w, map_tiles_h,
+                                     tx_min, tx_max, rx, ry,
+                                     left_px, right_px, !is_1to1);
     }
 }
 
