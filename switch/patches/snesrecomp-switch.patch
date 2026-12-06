@@ -3888,7 +3888,7 @@ index c1e48eb..d2ec9cf 100644
          }
  
 diff --git a/runner/src/snes/ppu.c b/runner/src/snes/ppu.c
-index 25dcfe0..34821a8 100644
+index 25dcfe0..c0bab58 100644
 --- a/runner/src/snes/ppu.c
 +++ b/runner/src/snes/ppu.c
 @@ -104,6 +104,7 @@ void ppu_reset(Ppu* ppu) {
@@ -3927,7 +3927,94 @@ index 25dcfe0..34821a8 100644
    static bool mask_init;
    if (!mask_init) {
      mask_init = true;
-@@ -829,6 +843,19 @@ void ppu_runLine(Ppu* ppu, int line) {
+@@ -322,6 +336,9 @@ void PpuSetExtraSpace(Ppu *ppu, uint16_t extra) {
+   ppu->extraLeftRight = extra;
+   ppu->extraLeftCur = extra;
+   ppu->extraRightCur = extra;
++  ppu->wsViewportCentered = 0;
++  ppu->wsBg3BandShift = 0;
++  ppu->wsOamShiftActive = 0;
+   PpuResetLayerPolicies(ppu);
+ }
+ 
+@@ -335,6 +352,9 @@ void PpuSetExtraSpaceCentered(Ppu *ppu, uint16_t budget) {
+   ppu->extraLeftRight = budget;
+   ppu->extraLeftCur = 0;
+   ppu->extraRightCur = 0;
++  ppu->wsViewportCentered = 0;
++  ppu->wsBg3BandShift = 0;
++  ppu->wsOamShiftActive = 0;
+   PpuResetLayerPolicies(ppu);
+ }
+ 
+@@ -347,6 +367,42 @@ void PpuSetExtraSideSpace(Ppu *ppu, int left, int right, int bottom) {
+   ppu->extraLeftCur = (uint16_t)IntMin(IntMax(left, 0), ppu->extraLeftRight);
+   ppu->extraRightCur = (uint16_t)IntMin(IntMax(right, 0), ppu->extraLeftRight);
+   ppu->extraBottomCur = (uint8_t)IntMin(IntMax(bottom, 0), 16);
++  ppu->wsViewportCentered = 0;
++}
++
++void PpuSetExtraSideSpaceCentered(Ppu *ppu, int left, int right, int bottom) {
++  int max_total = (int)ppu->extraLeftRight * 2;
++  if (left < 0) left = 0;
++  if (right < 0) right = 0;
++  if (left > kPpuExtraLeftRight) left = kPpuExtraLeftRight;
++  if (right > kPpuExtraLeftRight) right = kPpuExtraLeftRight;
++  if (left + right > max_total) {
++    int excess = left + right - max_total;
++    int trim_l = excess / 2;
++    int trim_r = excess - trim_l;
++    if (trim_l > left) { trim_r += trim_l - left; trim_l = left; }
++    if (trim_r > right) { trim_l += trim_r - right; trim_r = right; }
++    left -= trim_l;
++    right -= trim_r;
++  }
++  ppu->extraLeftCur = (uint16_t)left;
++  ppu->extraRightCur = (uint16_t)right;
++  ppu->extraBottomCur = (uint8_t)IntMin(IntMax(bottom, 0), 16);
++  ppu->wsViewportCentered = 1;
++}
++
++void PpuSetWsBg3BandShift(Ppu *ppu, uint8_t y0, uint8_t y1, int16_t shift,
++                          int oam_slot) {
++  ppu->wsBg3BandY0 = y0;
++  ppu->wsBg3BandY1 = y1;
++  ppu->wsBg3BandShift = shift;
++  if (shift != 0 && oam_slot >= 0 && oam_slot < 128) {
++    ppu->wsOamShiftSlot = (uint8_t)oam_slot;
++    ppu->wsOamShiftActive = 1;
++  } else {
++    ppu->wsOamShiftSlot = 0;
++    ppu->wsOamShiftActive = 0;
++  }
+ }
+ 
+ void PpuSetWidescreenHudSplit(Ppu *ppu, uint8_t height, uint8_t left_end,
+@@ -668,11 +724,18 @@ void ppu_handleVblank(Ppu* ppu) {
+ // writes.
+ static inline void PpuActiveSpan(const Ppu *ppu, size_t *begin,
+                                  size_t *end) {
+-  size_t extra = ppu->extraLeftRight;
+-  if (extra > kPpuExtraLeftRight)
+-    extra = kPpuExtraLeftRight;
+-  size_t b = ((size_t)kPpuExtraLeftRight - extra) & ~(size_t)3;
+-  size_t e = ((size_t)kPpuExtraLeftRight + kPpuXPixels + extra + 3) &
++  size_t extra_l = ppu->extraLeftRight;
++  size_t extra_r = ppu->extraLeftRight;
++  if (ppu->extraLeftCur > extra_l)
++    extra_l = ppu->extraLeftCur;
++  if (ppu->extraRightCur > extra_r)
++    extra_r = ppu->extraRightCur;
++  if (extra_l > kPpuExtraLeftRight)
++    extra_l = kPpuExtraLeftRight;
++  if (extra_r > kPpuExtraLeftRight)
++    extra_r = kPpuExtraLeftRight;
++  size_t b = ((size_t)kPpuExtraLeftRight - extra_l) & ~(size_t)3;
++  size_t e = ((size_t)kPpuExtraLeftRight + kPpuXPixels + extra_r + 3) &
+              ~(size_t)3;
+   if (e > kPpuBufWidth)
+     e = kPpuBufWidth;
+@@ -829,6 +892,19 @@ void ppu_runLine(Ppu* ppu, int line) {
          ((i << 3) | (i >> 2)) * ppu_brightness / 15;
        // Store 31 extra entries to remove the need for clamping to 31.
        memset(&ppu->brightnessMult[32], ppu->brightnessMult[31], 31);
@@ -3947,7 +4034,7 @@ index 25dcfe0..34821a8 100644
      }
  
      // evaluate sprites
-@@ -1278,13 +1305,100 @@ static void PpuDrawBackgroundBig(Ppu *ppu, PpuPixelPrioBufs *dstbuf, uint y,
+@@ -1278,13 +1354,100 @@ static void PpuDrawBackgroundBig(Ppu *ppu, PpuPixelPrioBufs *dstbuf, uint y,
    if (((sy >> 9) & 1) && PPU_bgTilemapHigher(ppu, layer))
      sc_row += PPU_bgTilemapWider(ppu, layer) ? 0x800 : 0x400;
  
@@ -4049,17 +4136,36 @@ index 25dcfe0..34821a8 100644
      for (int screen_x = left; screen_x < right; screen_x++, dstz++) {
        const int mx = mosaic ? PpuMosaicAt(ppu, screen_x) : screen_x;
        const int sx = mx + ppu->hScroll[layer];
-@@ -1571,7 +1685,8 @@ static void PpuDrawBackground_2bpp(Ppu *ppu, PpuPixelPrioBufs *dstbuf, uint y, b
+@@ -1571,8 +1734,26 @@ static void PpuDrawBackground_2bpp(Ppu *ppu, PpuPixelPrioBufs *dstbuf, uint y, b
      win.edges[5] = 256 + ppu->extraLeftRight;
      ws_bias[0] = ppu->extraLeftRight;
      ws_bias[4] = -(int16)ppu->extraLeftRight;
 -  } else {
+-    PpuApplyMarginGap(ppu, layer, &win, ws_bias);
 +  } else if (!(dstbuf == &ppu->bgBuffers[sub] &&
 +               PpuApplyLayerAnchorBand(ppu, layer, y, &win, ws_bias))) {
-     PpuApplyMarginGap(ppu, layer, &win, ws_bias);
++    if (layer == 2 && ppu->wsBg3BandShift != 0 &&
++        y >= ppu->wsBg3BandY0 && y < ppu->wsBg3BandY1 &&
++        win.nr == 1 && win.bits == 0) {
++      int16 sh = ppu->wsBg3BandShift;
++      int16 e0 = (int16)(win.edges[0] + sh);
++      int16 e1 = (int16)(win.edges[1] + sh);
++      int16 lim_l = -(int16)ppu->extraLeftCur;
++      int16 lim_r = (int16)(256 + ppu->extraRightCur);
++      if (e0 < lim_l) e0 = lim_l;
++      if (e1 > lim_r) e1 = lim_r;
++      if (e0 < e1) {
++        win.edges[0] = e0;
++        win.edges[1] = e1;
++        ws_bias[0] = (int16)(-sh);
++      }
++    } else {
++      PpuApplyMarginGap(ppu, layer, &win, ws_bias);
++    }
    }
    y += ppu->vScroll[layer];
-@@ -2236,6 +2351,195 @@ static void PpuFinishBackgroundOverlay(Ppu *ppu, uint y, bool sub,
+   int sc_offs = PPU_bgTilemapAdr(ppu, layer) + (((y >> 3) & 0x1f) << 5);
+@@ -2236,6 +2417,195 @@ static void PpuFinishBackgroundOverlay(Ppu *ppu, uint y, bool sub,
    }
  }
  
@@ -4255,7 +4361,7 @@ index 25dcfe0..34821a8 100644
  static void PpuDrawBackgrounds(Ppu *ppu, int y, bool sub) {
    // Top 4 bits contain the prio level, and bottom 4 bits the layer type.
    // SPRITE_PRIO_TO_PRIO can be used to convert from obj prio to this prio.
-@@ -2330,7 +2634,19 @@ static void PpuDrawBackgrounds(Ppu *ppu, int y, bool sub) {
+@@ -2330,7 +2700,19 @@ static void PpuDrawBackgrounds(Ppu *ppu, int y, bool sub) {
      else
        PpuDrawBackground_4bpp(ppu, &ppu->bgBuffers[sub], y, sub, 1,
                               0xb100, 0x7100);
@@ -4276,7 +4382,7 @@ index 25dcfe0..34821a8 100644
      // mode 7
      PpuPixelPrioBufs *layerbuf = PpuBeginBackgroundOverlay(ppu, y, sub, 0);
      PpuDrawBackground_mode7(ppu, layerbuf, y, sub, 0x5000);
-@@ -2348,6 +2664,14 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
+@@ -2348,6 +2730,14 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
      memset(dst, 0, n);
      return;
    }
@@ -4291,23 +4397,38 @@ index 25dcfe0..34821a8 100644
  
    // Default background is backdrop
    ClearBackdrop(ppu, &ppu->bgBuffers[0]);
-@@ -2420,11 +2744,37 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
+@@ -2420,11 +2810,51 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
  
    uint32 *dst = (uint32*)&ppu->renderBuffer[(y - 1) * ppu->renderPitch], *dst_org = dst;
  
+-  dst += compose_full_budget ? 0 : (ppu->extraLeftRight - ppu->extraLeftCur);
 +  if (!compose_full_budget && ppu->extraLeftRight > 0) {
-+    if (ppu->extraLeftCur < ppu->extraLeftRight) {
-+      size_t lpad = (size_t)(ppu->extraLeftRight - ppu->extraLeftCur);
-+      memset(dst_org, 0, lpad * sizeof(uint32));
++    if (ppu->wsViewportCentered) {
++      size_t fb_w = (size_t)(256 + ppu->extraLeftRight * 2);
++      size_t world_w = (size_t)(256 + ppu->extraLeftCur + ppu->extraRightCur);
++      if (world_w > fb_w) world_w = fb_w;
++      size_t lpad = (fb_w - world_w) / 2;
++      size_t rpad = fb_w - world_w - lpad;
++      if (lpad > 0)
++        memset(dst_org, 0, lpad * sizeof(uint32));
++      if (rpad > 0)
++        memset(dst_org + lpad + world_w, 0, rpad * sizeof(uint32));
++      dst += lpad;
++    } else {
++      if (ppu->extraLeftCur < ppu->extraLeftRight) {
++        size_t lpad = (size_t)(ppu->extraLeftRight - ppu->extraLeftCur);
++        memset(dst_org, 0, lpad * sizeof(uint32));
++      }
++      if (ppu->extraRightCur < ppu->extraLeftRight) {
++        size_t rstart = (size_t)(ppu->extraLeftRight + 256 + ppu->extraRightCur);
++        size_t rpad = (size_t)(ppu->extraLeftRight - ppu->extraRightCur);
++        memset(dst_org + rstart, 0, rpad * sizeof(uint32));
++      }
++      dst += (ppu->extraLeftRight - ppu->extraLeftCur);
 +    }
-+    if (ppu->extraRightCur < ppu->extraLeftRight) {
-+      size_t rstart = (size_t)(ppu->extraLeftRight + 256 + ppu->extraRightCur);
-+      size_t rpad = (size_t)(ppu->extraLeftRight - ppu->extraRightCur);
-+      memset(dst_org + rstart, 0, rpad * sizeof(uint32));
-+    }
++  } else if (!compose_full_budget) {
++    dst += (ppu->extraLeftRight - ppu->extraLeftCur);
 +  }
-+
-   dst += compose_full_budget ? 0 : (ppu->extraLeftRight - ppu->extraLeftCur);
  
    uint32 hud_world_left = kPpuExtraLeftRight - ppu->extraLeftCur;
    uint32 hud_world_right = kPpuExtraLeftRight + 256 + ppu->extraRightCur;
@@ -4329,7 +4450,7 @@ index 25dcfe0..34821a8 100644
    uint32 windex = 0;
    do {
      uint32 left = cwin.edges[windex] + kPpuExtraLeftRight, right = cwin.edges[windex + 1] + kPpuExtraLeftRight;
-@@ -2432,73 +2782,142 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
+@@ -2432,73 +2862,142 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
      uint32 clip_color_mask = (cw_clip_math & 1) ? 0x1f : 0;
      uint32 math_enabled_cur = PPU_mathEnabled(ppu) & ((cw_clip_math & 0x100) ? -1 : 0);
      uint32 fixed_color = ppu->fixedColor;
@@ -4522,7 +4643,17 @@ index 25dcfe0..34821a8 100644
      }
    } while (cw_clip_math >>= 1, ++windex < cwin.nr);
  
-@@ -3574,6 +3993,7 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
+@@ -2665,6 +3164,9 @@ static bool PpuWidescreenHudOamSlot(Ppu *ppu, uint8_t index, uint8_t y) {
+ 
+ static int PpuAdjustWidescreenHudOamX(Ppu *ppu, uint8_t index, uint8_t y,
+                                       int x) {
++  if (ppu->wsOamShiftActive && (index >> 1) == ppu->wsOamShiftSlot) {
++    return x + ppu->wsBg3BandShift;
++  }
+   const bool full_budget = (ppu->wsHudSplitHeight & 0x80) != 0;
+   const int left_extra =
+       full_budget ? ppu->extraLeftRight : ppu->extraLeftCur;
+@@ -3574,6 +4076,7 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
          ppu->cgramBuffer = val;
        } else {
          ppu->cgram[ppu->cgramPointer++] = (val << 8) | ppu->cgramBuffer;
@@ -4531,10 +4662,10 @@ index 25dcfe0..34821a8 100644
        ppu->cgramSecondWrite = !ppu->cgramSecondWrite;
        break;
 diff --git a/runner/src/snes/ppu.h b/runner/src/snes/ppu.h
-index 9263633..063535a 100644
+index 9263633..2585703 100644
 --- a/runner/src/snes/ppu.h
 +++ b/runner/src/snes/ppu.h
-@@ -350,6 +350,8 @@ struct Ppu {
+@@ -350,11 +350,17 @@ struct Ppu {
    uint8_t *overlayRenderBuffer[kPpuOverlaySource_Count];
    uint8_t brightnessMult[32 + 31];
    uint8_t brightnessMultHalf[32 * 2];
@@ -4543,7 +4674,16 @@ index 9263633..063535a 100644
    uint8_t mosaicModulo[kPpuXPixels];
  
    // Host-only widescreen state; excluded from savestates and cleared by reset.
-@@ -654,6 +656,11 @@ void ppu_wlog_position(uint32_t *frame, int16_t *line);
+   PpuWidescreenLineEnhancer *widescreenLineEnhancer;
+   void *widescreenLineEnhancerContext;
++  uint8_t wsViewportCentered;
++  uint8_t wsBg3BandY0, wsBg3BandY1;
++  uint8_t wsOamShiftSlot, wsOamShiftActive;
++  int16_t wsBg3BandShift;
+ 
+   /* Host-only: bumped on every VRAM store (the $2118/$2119 ports, the 16-bit
+    * fast path, and a save-state load). A frame-model host that snapshots the
+@@ -654,6 +660,11 @@ void ppu_wlog_position(uint32_t *frame, int16_t *line);
  
  void ppu_saveload(Ppu *ppu, SaveLoadInfo *sli);
  void PpuBeginDrawing(Ppu *ppu, uint8_t *pixels, size_t pitch, uint32_t render_flags);
@@ -4555,6 +4695,26 @@ index 9263633..063535a 100644
  void PpuResetWidescreenOamHistory(Ppu *ppu);
  
  /* Rollback seam for PPU state that lives WITHIN a frame.
+@@ -747,6 +758,19 @@ void PpuSetExtraSpaceCentered(Ppu *ppu, uint16_t budget);
+ // versus PpuSetExtraSpace's fixed symmetric border (SMW).
+ void PpuSetExtraSideSpace(Ppu *ppu, int left, int right, int bottom);
+ 
++// Asymmetric widescreen viewport where left + right <= 2 * extraLeftRight (up to
++// kPpuExtraLeftRight per side) and the rendered span [256 + left + right] is
++// centered in the [256 + 2 * extraLeftRight] framebuffer. When left + right ==
++// 2 * extraLeftRight (e.g. left=0, right=128 at a map's left edge), the output
++// fills the framebuffer edge-to-edge with zero black bars and no edge shifting.
++void PpuSetExtraSideSpaceCentered(Ppu *ppu, int left, int right, int bottom);
++
++// Shift a non-anchored BG3 scanline band [y0, y1) and an optional single OAM
++// slot horizontally by `shift` logical pixels (e.g. to keep a solo-character
++// bottom HP bar dead-center when extraLeftCur != extraRightCur).
++void PpuSetWsBg3BandShift(Ppu *ppu, uint8_t y0, uint8_t y1, int16_t shift,
++                          int oam_slot);
++
+ // Widescreen HUD split (opt-in, configured by the game frontend): for
+ // scanlines < height, BG3 (layer 2) is drawn as three chunks — source
+ // [0,left_end) anchored to the LEFT border edge, [left_end,right_start)
 diff --git a/runner/src/snes/snes.c b/runner/src/snes/snes.c
 index 5c03cfe..a3b3625 100644
 --- a/runner/src/snes/snes.c

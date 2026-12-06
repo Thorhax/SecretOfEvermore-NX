@@ -102,10 +102,12 @@ static bool SoeWidescreen_IsGameplay(Ppu *ppu, Snes *snes) {
 /* Pre-stream strictly off-screen 16x16 map tiles into the 32x32 (512x512 px)
  * BG1 and BG2 VRAM tilemap rings from the decompressed map table in WRAM bank
  * $7F ($7F:0000). Native SNES only streams ~17 columns around the 256px view;
- * writing the 4 extra columns on each side fills the full 384x224 16:9 field
- * without touching the native viewport (preserving dynamic switches/chests). */
+ * writing every visible side-margin column (up to 8 tiles when edge-clamped
+ * asymmetrically, total <= 25 columns inside the 32-tile ring) fills the full
+ * 384x224 16:9 field while staying strictly inside [room_left .. room_right). */
 static void SoeWidescreen_PrestreamTiles(Ppu *ppu, Snes *snes,
                                          uint16_t map_w_px,
+                                         uint16_t room_left, uint16_t room_right,
                                          uint16_t cam_x, uint16_t cam_y,
                                          int left_px, int right_px) {
     /* Secret of Evermore gameplay maps use 32x32 16x16-tile BG1/BG2 tilemaps. */
@@ -129,8 +131,9 @@ static void SoeWidescreen_PrestreamTiles(Ppu *ppu, Snes *snes,
 
     /* Boss-arena & parallax guard: giant BG bosses (Thraxx, Megataur, Mungola,
      * Aquagoth, Vigor, Carltron's Robot) animate BG1 with an independent scroll
-     * offset. Only pre-stream a BG layer whose scroll tracks the world camera
-     * (within +/-6px for screen shake), protecting boss VRAM tilemaps. */
+     * offset. Only pre-stream a BG layer whose scroll tracks the rendered world
+     * camera (within +/-24px for screen shake or fast camera pans), protecting
+     * boss VRAM tilemaps. */
     int dx1 = (int)((ppu->hScroll[0] - cam_x) & 0x1FFu);
     if (dx1 > 256) dx1 -= 512;
     int dy1 = (int)((ppu->vScroll[0] - cam_y) & 0x1FFu);
@@ -139,8 +142,8 @@ static void SoeWidescreen_PrestreamTiles(Ppu *ppu, Snes *snes,
     if (dx2 > 256) dx2 -= 512;
     int dy2 = (int)((ppu->vScroll[1] - cam_y) & 0x1FFu);
     if (dy2 > 256) dy2 -= 512;
-    bool write_bg1 = (dx1 >= -6 && dx1 <= 6 && dy1 >= -6 && dy1 <= 6);
-    bool write_bg2 = (dx2 >= -6 && dx2 <= 6 && dy2 >= -6 && dy2 <= 6);
+    bool write_bg1 = (dx1 >= -24 && dx1 <= 24 && dy1 >= -24 && dy1 <= 24);
+    bool write_bg2 = (dx2 >= -24 && dx2 <= 24 && dy2 >= -24 && dy2 <= 24);
     if (!write_bg1 && !write_bg2) return;
 
     const uint8_t *ram7f = snes->ram + 0x10000;
@@ -150,11 +153,19 @@ static void SoeWidescreen_PrestreamTiles(Ppu *ppu, Snes *snes,
     int ty_end = ty_cam + 15;
     if (ty_end >= (int)map_tiles_h) ty_end = (int)map_tiles_h - 1;
 
-    /* Left margin: columns strictly left of tx_cam (up to 4 tiles = 64 px). */
+    int tx_room_min = (int)(room_left >> 4);
+    int tx_room_max = (room_right > 0) ? (int)((room_right - 1u) >> 4) : ((int)map_tiles_w - 1);
+    if (tx_room_min < 0) tx_room_min = 0;
+    if (tx_room_max >= (int)map_tiles_w) tx_room_max = (int)map_tiles_w - 1;
+
+    /* Left margin: all visible tile columns strictly left of tx_cam (up to 8
+     * tiles when asymmetrically edge-clamped at a room's right boundary). */
     if (left_px > 0) {
-        int tx_l0 = tx_cam - 4;
-        if (tx_l0 < 0) tx_l0 = 0;
+        int left_edge_px = (int)cam_x - left_px;
+        int tx_l0 = (left_edge_px > 0) ? (left_edge_px >> 4) : 0;
+        if (tx_l0 < tx_room_min) tx_l0 = tx_room_min;
         int tx_l1 = tx_cam - 1;
+        if (tx_l1 > tx_room_max) tx_l1 = tx_room_max;
         for (int ty = ty_start; ty <= ty_end; ++ty) {
             uint32_t row_off = (uint32_t)ty * (uint32_t)map_tiles_w;
             uint32_t vrow = ((uint32_t)(ty & 31)) << 5;
@@ -169,11 +180,16 @@ static void SoeWidescreen_PrestreamTiles(Ppu *ppu, Snes *snes,
         }
     }
 
-    /* Right margin: columns strictly right of the native 256px viewport. */
+    /* Right margin: all visible tile columns from tx_cam + 16 out to the
+     * visible 16:9 right edge (up to 8 tiles when edge-clamped on the left).
+     * Always include tx_cam + 16 so vertical scrolling never leaves a 1-tile
+     * seam between native row streaming and the widened right margin. */
     if (right_px > 0) {
-        int tx_r0 = tx_cam + ((cam_x & 15u) ? 17 : 16);
-        int tx_r1 = tx_cam + 20;
-        if (tx_r1 >= (int)map_tiles_w) tx_r1 = (int)map_tiles_w - 1;
+        int tx_r0 = tx_cam + 16;
+        if (tx_r0 < tx_room_min) tx_r0 = tx_room_min;
+        int right_edge_px = (int)cam_x + 256 + right_px - 1;
+        int tx_r1 = (right_edge_px >= 0) ? (right_edge_px >> 4) : 0;
+        if (tx_r1 > tx_room_max) tx_r1 = tx_room_max;
         for (int ty = ty_start; ty <= ty_end; ++ty) {
             uint32_t row_off = (uint32_t)ty * (uint32_t)map_tiles_w;
             uint32_t vrow = ((uint32_t)(ty & 31)) << 5;
@@ -239,9 +255,49 @@ static int SoeWidescreen_FindHudPortraitOam(const Ppu *ppu, bool is_right) {
     return -1;
 }
 
+static bool SoeWidescreen_HasBottomOuterBg3(const Ppu *ppu) {
+    uint32_t bg3_base = ((uint32_t)(ppu->bgXsc[2] & 0xFC)) << 8;
+    if (bg3_base + 1024u > 0x8000u) return true;
+    for (uint32_t row = 24; row <= 27; ++row) {
+        uint32_t rbase = bg3_base + (row << 5);
+        for (uint32_t col = 2; col <= 7; ++col) {
+            uint16_t tile = ppu->vram[rbase + col] & 0x03FFu;
+            if (tile != 0x03FFu && tile != 0x0000u) return true;
+        }
+        for (uint32_t col = 24; col <= 29; ++col) {
+            uint16_t tile = ppu->vram[rbase + col] & 0x03FFu;
+            if (tile != 0x03FFu && tile != 0x0000u) return true;
+        }
+    }
+    return false;
+}
+
+static int SoeWidescreen_FindSoloBoyPortraitOam(const Ppu *ppu) {
+    for (int slot = 0; slot < 128; ++slot) {
+        uint8_t hi = ppu->highOam[slot >> 2];
+        uint8_t shift = (uint8_t)((slot & 3) * 2);
+        if ((hi >> shift) & 1u) continue;
+        if (((hi >> (shift + 1)) & 1u) == 0u) continue;
+        uint16_t xy = ppu->oam[(size_t)slot * 2u];
+        uint8_t x = (uint8_t)(xy & 0xFFu);
+        uint8_t y = (uint8_t)(xy >> 8);
+        if (y < 190u || y > 220u) continue;
+        if (x < 56u || x > 96u) continue;
+        uint16_t ta = ppu->oam[(size_t)slot * 2u + 1u];
+        uint8_t tile = (uint8_t)(ta & 0xFFu);
+        uint8_t attr = (uint8_t)(ta >> 8);
+        if ((attr & 0x30u) != 0x30u) continue;
+        if (tile == 0x80u || slot == 0) return slot;
+    }
+    return -1;
+}
+
 static bool SoeWidescreen_ComputeMargins(const Ppu *ppu, const Snes *snes,
+                                         bool use_ppu_scroll,
                                          int *out_left, int *out_right,
                                          uint16_t *out_map_w,
+                                         uint16_t *out_room_left,
+                                         uint16_t *out_room_right,
                                          uint16_t *out_cam_x,
                                          uint16_t *out_cam_y) {
     *out_left = 0;
@@ -261,13 +317,85 @@ static bool SoeWidescreen_ComputeMargins(const Ppu *ppu, const Snes *snes,
     if (!tilemap_512 || map_w <= 256 || max_cam_x == 0 || map_w > 8192)
         return false;
 
-    int left = (int)cam_x;
-    if (left > (int)extra) left = (int)extra;
-    if (left < 0) left = 0;
+    /* At PPU render time (V=225 before next NMI), ppu->hScroll/vScroll carry
+     * the scroll latched during this field's VBlank while WRAM $0059/$005B may
+     * already have advanced for the next field. Reconstruct the exact rendered
+     * world camera from BG2 (arena background) or BG1 when within +/-24px so
+     * edge clamping and tile pre-streaming never have a 1-frame scroll skew. */
+    if (use_ppu_scroll) {
+        int layer = 1;
+        int dx = (int)((ppu->hScroll[layer] - cam_x) & 0x1FFu);
+        if (dx > 256) dx -= 512;
+        int dy = (int)((ppu->vScroll[layer] - cam_y) & 0x1FFu);
+        if (dy > 256) dy -= 512;
+        if (dx < -24 || dx > 24 || dy < -24 || dy > 24) {
+            layer = 0;
+            dx = (int)((ppu->hScroll[layer] - cam_x) & 0x1FFu);
+            if (dx > 256) dx -= 512;
+            dy = (int)((ppu->vScroll[layer] - cam_y) & 0x1FFu);
+            if (dy > 256) dy -= 512;
+        }
+        if (dx >= -24 && dx <= 24 && dy >= -24 && dy <= 24) {
+            int rx = (int)cam_x + dx;
+            int ry = (int)cam_y + dy;
+            if (rx < 0) rx = 0;
+            if (rx > (int)map_w) rx = (int)map_w;
+            if (ry < 0) ry = 0;
+            cam_x = (uint16_t)rx;
+            cam_y = (uint16_t)ry;
+        }
+    }
 
-    int right = (cam_x <= max_cam_x) ? (int)(max_cam_x - cam_x) : 0;
-    if (right > (int)extra) right = (int)extra;
+    /* Respect the game's authored room/camera horizontal bounds ($7E:23E9 left,
+     * $7E:23ED right, enforced by $90:94E2 / $90:94F6). This prevents bleeding
+     * into adjacent rooms on shared interior sheets (e.g. Nobilia Inn) and
+     * hides unpainted off-map border columns (e.g. Desert of Doom col 0 & 83+). */
+    uint16_t room_left = soe_wram_u16(snes->ram, 0x23E9);
+    uint16_t room_right = soe_wram_u16(snes->ram, 0x23ED);
+    if (room_right == 0 || room_right > map_w) room_right = map_w;
+    if (room_left >= room_right) {
+        room_left = 0;
+        room_right = map_w;
+    }
+
+    int room_w = (int)room_right - (int)room_left;
+    if (room_w <= 256)
+        return false;
+
+    int total_extra = (int)extra * 2; /* 128 px for 384x224 */
+    int target_w = 256 + total_extra; /* 384 */
+    int left = 0, right = 0;
+
+    if (room_w >= target_w) {
+        /* Wide map (>= 384 px): lock the 384px viewport cleanly against
+         * [room_left .. room_right] so left + right == 128 everywhere,
+         * eliminating sliding black edge bars and edge-scroll shifts. */
+        int view_left = (int)cam_x - (int)extra;
+        if (view_left < (int)room_left) view_left = (int)room_left;
+        if (view_left > (int)room_right - target_w)
+            view_left = (int)room_right - target_w;
+        left = (int)cam_x - view_left;
+        right = (view_left + target_w) - ((int)cam_x + 256);
+    } else {
+        /* Narrow room (256 < room_w < 384): show the full authored room
+         * stably centered in the 384px frame with static pillarboxes. */
+        left = (int)cam_x - (int)room_left;
+        right = (int)room_right - ((int)cam_x + 256);
+    }
+
+    if (left < 0) left = 0;
     if (right < 0) right = 0;
+    if (left > total_extra) left = total_extra;
+    if (right > total_extra) right = total_extra;
+    if (left + right > total_extra) {
+        int excess = (left + right) - total_extra;
+        int tl = excess / 2;
+        int tr = excess - tl;
+        if (tl > left) { tr += tl - left; tl = left; }
+        if (tr > right) { tl += tr - right; tr = right; }
+        left -= tl;
+        right -= tr;
+    }
 
     if (left == 0 && right == 0)
         return false;
@@ -275,6 +403,8 @@ static bool SoeWidescreen_ComputeMargins(const Ppu *ppu, const Snes *snes,
     *out_left = left;
     *out_right = right;
     if (out_map_w) *out_map_w = map_w;
+    if (out_room_left) *out_room_left = room_left;
+    if (out_room_right) *out_room_right = room_right;
     if (out_cam_x) *out_cam_x = cam_x;
     if (out_cam_y) *out_cam_y = cam_y;
     return true;
@@ -310,10 +440,26 @@ static SoeWsOamCtx s_ws_oam_ctx;
 static int16_t     s_ws_slot_true_x[128];
 static uint8_t     s_ws_slot_sz[128];
 static uint32_t    s_ws_slot_mask[4];
+static int16_t     s_ws_prev_slot_true_x[128];
+static uint8_t     s_ws_prev_slot_sz[128];
+static uint32_t    s_ws_prev_slot_mask[4];
 
 void SoeWidescreen_ResetOamHooks(void) {
     s_ws_oam_ctx.active = false;
     memset(s_ws_slot_mask, 0, sizeof(s_ws_slot_mask));
+    memset(s_ws_prev_slot_mask, 0, sizeof(s_ws_prev_slot_mask));
+}
+
+void SoeWidescreen_BeginFrame(void) {
+    /* Called at V=225 immediately before this field's VBlank NMI DMAs WRAM
+     * OAM ($ABDE) into ppu->oam. Promote the slots built during the previous
+     * active display into s_ws_prev_slot_* so ApplyPpu validates the exact
+     * OAM table currently in ppu->oam. */
+    memcpy(s_ws_prev_slot_true_x, s_ws_slot_true_x, sizeof(s_ws_slot_true_x));
+    memcpy(s_ws_prev_slot_sz, s_ws_slot_sz, sizeof(s_ws_slot_sz));
+    memcpy(s_ws_prev_slot_mask, s_ws_slot_mask, sizeof(s_ws_slot_mask));
+    memset(s_ws_slot_mask, 0, sizeof(s_ws_slot_mask));
+    s_ws_oam_ctx.active = false;
 }
 
 static void SoeWidescreen_OamPreHook(CpuState *cpu, uint32_t pc24) {
@@ -322,7 +468,8 @@ static void SoeWidescreen_OamPreHook(CpuState *cpu, uint32_t pc24) {
     if (s_ws_oam_ctx.active) return;
 
     int left = 0, right = 0;
-    if (!SoeWidescreen_ComputeMargins(g_ppu, g_snes, &left, &right, NULL, NULL, NULL))
+    if (!SoeWidescreen_ComputeMargins(g_ppu, g_snes, false, &left, &right,
+                                      NULL, NULL, NULL, NULL, NULL))
         return;
 
     uint16_t dp = cpu->D;
@@ -421,30 +568,34 @@ static void SoeWidescreen_OamPostHook(CpuState *cpu, uint32_t pc24) {
 static void SoeWidescreen_EnemyCullHook(CpuState *cpu, uint32_t pc24) {
     if (!cpu || !g_snes || !g_ppu) return;
     int left = 0, right = 0;
-    if (!SoeWidescreen_ComputeMargins(g_ppu, g_snes, &left, &right, NULL, NULL, NULL))
+    if (!SoeWidescreen_ComputeMargins(g_ppu, g_snes, false, &left, &right,
+                                      NULL, NULL, NULL, NULL, NULL))
         return;
 
     if (pc24 == 0x8FC436u) {
         int sx = (int)(int16_t)cpu->A;
-        if (sx >= -left - 48 && sx < 256 + right + 48)
+        if (sx >= -left - 64 && sx < 256 + right + 64)
             interp_bridge_pre_opcode_redirect(0x8FC440u);
         else
             interp_bridge_pre_opcode_redirect(0x8FC451u);
     } else if (pc24 == 0x8FC494u) {
+        /* Generous wake-up horizon (+56 px beyond visible 16:9 edges) so NPCs
+         * and enemies always wake off-screen even while sprinting across the
+         * 5-frame $8F:DCA6 round-robin check. */
         int sx = (int)(int16_t)cpu->A;
-        if (sx >= -left - 24 && sx < 256 + right + 24)
+        if (sx >= -left - 56 && sx < 256 + right + 56)
             interp_bridge_pre_opcode_redirect(0x8FC49Eu);
         else
             interp_bridge_pre_opcode_redirect(0x8FC450u);
     } else if (pc24 == 0x8FDE0Au) {
         int sx = (int)(int16_t)cpu->A;
-        if (sx >= -left - 48 && sx < 256 + right + 48)
+        if (sx >= -left - 64 && sx < 256 + right + 64)
             interp_bridge_pre_opcode_redirect(0x8FDE14u);
         else
             interp_bridge_pre_opcode_redirect(0x8FDE3Bu);
     } else if (pc24 == 0x8FDE31u) {
         int sx = (int)(int16_t)cpu->Y;
-        if (sx < -left - 16 || sx >= 256 + right + 16)
+        if (sx < -left - 24 || sx >= 256 + right + 24)
             interp_bridge_pre_opcode_redirect(0x8FDE43u);
         else
             interp_bridge_pre_opcode_redirect(0x8FDE3Bu);
@@ -486,37 +637,38 @@ void SoeWidescreen_ApplyPpu(Ppu *ppu, Snes *snes) {
     PpuSetWsHudOamBand(ppu, 0, 0, 0);
     PpuSetWsHudOamShiftRange(ppu, 0, 0);
     PpuSetWsHudOamShiftRange2(ppu, 0, 0);
+    PpuSetWsBg3BandShift(ppu, 0, 0, 0, -1);
 
     if (!g_soe_widescreen.enabled || g_soe_widescreen.aspect != SOE_ASPECT_16_9) {
-        memset(s_ws_slot_mask, 0, sizeof(s_ws_slot_mask));
+        memset(s_ws_prev_slot_mask, 0, sizeof(s_ws_prev_slot_mask));
         PpuSetExtraSpace(ppu, 0);
         return;
     }
 
     uint16_t extra = (uint16_t)g_soe_widescreen.extra_width;
     int left = 0, right = 0;
-    uint16_t map_w = 0, cam_x = 0, cam_y = 0;
+    uint16_t map_w = 0, room_left = 0, room_right = 0, cam_x = 0, cam_y = 0;
 
-    if (!SoeWidescreen_ComputeMargins(ppu, snes, &left, &right,
-                                      &map_w, &cam_x, &cam_y)) {
-        memset(s_ws_slot_mask, 0, sizeof(s_ws_slot_mask));
+    if (!SoeWidescreen_ComputeMargins(ppu, snes, true, &left, &right,
+                                      &map_w, &room_left, &room_right,
+                                      &cam_x, &cam_y)) {
+        memset(s_ws_prev_slot_mask, 0, sizeof(s_ws_prev_slot_mask));
         PpuSetExtraSpaceCentered(ppu, extra);
         return;
     }
 
-    /* Re-validate any OAM slot unshifted during this frame against the final
-     * post-scroll left/right margins so camera motion near a map edge can never
-     * make PpuDecodeOamX wrap a right-margin sprite (x >= 256+right) onto the
-     * opposite side of the screen. */
+    /* Re-validate any OAM slot unshifted for this rendered frame against the
+     * final rendered left/right margins so camera motion near a map edge can
+     * never make PpuDecodeOamX wrap a right-margin sprite (x >= 256+right)
+     * onto the opposite side of the screen. */
     for (int w = 0; w < 4; ++w) {
-        uint32_t m = s_ws_slot_mask[w];
-        s_ws_slot_mask[w] = 0;
+        uint32_t m = s_ws_prev_slot_mask[w];
         while (m) {
             int bit = __builtin_ctz(m);
             m &= m - 1u;
             int s = (w << 5) | bit;
-            int tx = (int)s_ws_slot_true_x[s];
-            int sz = (int)s_ws_slot_sz[s];
+            int tx = (int)s_ws_prev_slot_true_x[s];
+            int sz = (int)s_ws_prev_slot_sz[s];
             if (tx < -sz - left + 1 || tx >= 256 + right) {
                 ppu->oam[(size_t)s * 2u] = (uint16_t)((ppu->oam[(size_t)s * 2u] & 0x00FFu) | 0xE000u);
                 uint8_t bit_pos = (uint8_t)((s & 3) * 2);
@@ -526,23 +678,34 @@ void SoeWidescreen_ApplyPpu(Ppu *ppu, Snes *snes) {
     }
 
     if (g_soe_widescreen.prestream_tiles) {
-        SoeWidescreen_PrestreamTiles(ppu, snes, map_w, cam_x, cam_y, left, right);
+        SoeWidescreen_PrestreamTiles(ppu, snes, map_w, room_left, room_right,
+                                     cam_x, cam_y, left, right);
     }
 
     PpuSetExtraSpaceCentered(ppu, extra);
-    PpuSetExtraSideSpace(ppu, left, right, 0);
+    PpuSetExtraSideSpaceCentered(ppu, left, right, 0);
 
     /* Corner-anchored 16:9 HUD: split BG3 bottom status strip (rows 24..27,
      * scanlines 192..224) and Boy/Dog OAM portrait slots out to the visible
-     * 16:9 left/right edges while keeping dialog boxes centered. */
-    if (g_soe_widescreen.hud_anchored && !SoeWidescreen_HasBottomCenterBg3(ppu)) {
-        int boy_slot = SoeWidescreen_FindHudPortraitOam(ppu, false);
-        int dog_slot = SoeWidescreen_FindHudPortraitOam(ppu, true);
-        if (boy_slot >= 0 || dog_slot >= 0) {
-            PpuSetWidescreenLayerAnchorBand(ppu, 2 /* BG3 */, 192, 225, 112, 144);
-            PpuSetWsHudOamBand(ppu, 225, 112, 144);
-            if (boy_slot >= 0) PpuSetWsHudOamShiftRange(ppu, (uint8_t)boy_slot, 1);
-            if (dog_slot >= 0) PpuSetWsHudOamShiftRange2(ppu, (uint8_t)dog_slot, 1);
+     * 16:9 left/right edges while keeping dialog boxes centered. When Boy is
+     * solo (no Dog), his HP bar sits centered in rows 24..27: apply a band
+     * shift of (right - left)/2 so it stays rock-solid centered at map edges. */
+    if (g_soe_widescreen.hud_anchored) {
+        if (!SoeWidescreen_HasBottomCenterBg3(ppu)) {
+            int boy_slot = SoeWidescreen_FindHudPortraitOam(ppu, false);
+            int dog_slot = SoeWidescreen_FindHudPortraitOam(ppu, true);
+            if (boy_slot >= 0 || dog_slot >= 0) {
+                PpuSetWidescreenLayerAnchorBand(ppu, 2 /* BG3 */, 192, 225, 112, 144);
+                PpuSetWsHudOamBand(ppu, 225, 112, 144);
+                if (boy_slot >= 0) PpuSetWsHudOamShiftRange(ppu, (uint8_t)boy_slot, 1);
+                if (dog_slot >= 0) PpuSetWsHudOamShiftRange2(ppu, (uint8_t)dog_slot, 1);
+            }
+        } else if (left != right && !SoeWidescreen_HasBottomOuterBg3(ppu)) {
+            int solo_slot = SoeWidescreen_FindSoloBoyPortraitOam(ppu);
+            if (solo_slot >= 0) {
+                int16_t center_shift = (int16_t)((right - left) / 2);
+                PpuSetWsBg3BandShift(ppu, 192, 225, center_shift, solo_slot);
+            }
         }
     }
 }

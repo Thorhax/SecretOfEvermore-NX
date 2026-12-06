@@ -41,6 +41,7 @@ void GameRunOneFrame(void)
 {
     SoeCheats_ApplyFrame(g_snes);
     SoeQol_BeforeFrame(g_snes);
+    SoeWidescreen_BeginFrame();
     snes_beam_frame_driver_run_frame();
     SoeQol_AfterFrame(g_snes);
 }
