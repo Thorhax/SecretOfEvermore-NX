@@ -1,7 +1,7 @@
 # Secret of Evermore (SNES) — Session Handoff (2026-12-04, `v1.1.0`)
 
 ## Current Status
-Everything is **built (`v1.1.0`), verified on desktop & real docked Nintendo Switch hardware (`192.168.1.203`) at stock `1020 MHz` clocks, synced to `/switch/SecretOfEvermore/`, packaged into a ROM-free zip, and committed**.
+Everything is **built (`v1.1.0`), verified on desktop & real docked Nintendo Switch hardware at stock `1020 MHz` clocks, synced to `/switch/SecretOfEvermore/`, packaged into a ROM-free zip, and committed**.
 
 - Desktop build: `build/SecretOfEvermoreSNESRecomp` (`1.1.0`, SDL3 `SDL_Renderer` + OpenGL 3.3 Quick Menu verified)
 - Switch NRO: `build-switch/SecretOfEvermore.nro` (`1.1.0`, `12.7 MB`, custom `256×256` baseline Thraxx `switch/icon.jpg` — synced & hardware-verified in Sphaira)

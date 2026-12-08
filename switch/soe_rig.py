@@ -15,7 +15,7 @@ import socket
 import sys
 import time
 
-SWITCH_IP = os.environ.get("SWITCH_IP", "192.168.1.203")
+SWITCH_IP = os.environ.get("SWITCH_IP", "")
 SB_PORT = int(os.environ.get("SB_PORT", "6000"))
 FTP_PORT = int(os.environ.get("FTP_PORT", "5000"))
 FTP_USER = os.environ.get("FTP_USER", "")

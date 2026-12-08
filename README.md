@@ -1,4 +1,8 @@
-# Secret of Evermore Recomp
+# Secret of Evermore Recomp (`SecretOfEvermore-NX`)
+
+[![Support on Ko-fi](https://img.shields.io/badge/Support%20on-Ko--fi-FF5E5B?logo=ko-fi&logoColor=white&style=for-the-badge)](https://ko-fi.com/thorhax)
+
+If you enjoy this port and want to support future Nintendo Switch & retro recompilation work, consider buying me a coffee at **[ko-fi.com/thorhax](https://ko-fi.com/thorhax)**!
 
 A native desktop and Nintendo Switch recompilation of **Secret of Evermore** (USA), built on
 [snesrecomp](https://github.com/RetroPortingToolKit/snesrecomp).
