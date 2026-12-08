@@ -30,12 +30,29 @@ index 6f025b5..1c7d036 100644
      endif()
      # Run-ahead and rewind are the host's (snes_runahead.c, snes_rewind.c,
 diff --git a/runner/src/beam_frame_driver.c b/runner/src/beam_frame_driver.c
-index d6086b3..8d916c1 100644
+index d6086b3..1a1d1cc 100644
 --- a/runner/src/beam_frame_driver.c
 +++ b/runner/src/beam_frame_driver.c
-@@ -148,10 +148,16 @@ void snes_beam_frame_driver_run_frame(void) {
+@@ -14,6 +14,7 @@
+ #include "common_cpu_infra.h"
+ #include "common_rtl.h"
+ #include "cpu_state.h"
++#include "ppu_dma_trace.h"
+ #include "snes/cart.h"
+ #include "snes/cx4.h"
+ #include "snes/dma.h"
+@@ -146,12 +147,22 @@ void snes_beam_frame_driver_run_frame(void) {
+   ppu_rasterBegin(g_ppu);
+ 
    /* NMITIMEN gates NMI; nothing is delivered before reset has run, since
-    * there is no instruction stream to interrupt yet. */
+-   * there is no instruction stream to interrupt yet. */
++   * there is no instruction stream to interrupt yet. Push the architectural
++   * NMI frame onto the guest stack and execute it inside the field loop below,
++   * matching real 65816 hardware. That way an NMI handler that executes CLI
++   * (e.g. Secret of Evermore $80:824B) can be preempted mid-NMI by an armed
++   * H/V raster IRQ (e.g. Volcano Crater V=1 -> V=2) whenever heavy dialog
++   * VRAM DMAs spill past V=1, instead of delaying V=1 past V=2 and dropping
++   * the entire frame's parallax split chain. */
    if (!booting && g_snes->nmiEnabled) {
 +    uint64_t nmi_overshoot = beam_debt();
 +    if (nmi_overshoot)
@@ -43,15 +60,14 @@ index d6086b3..8d916c1 100644
      g_snes->inNmi = true;
      s_wai_halted = false;
 -    run_interrupt(nmi_vector(), frame_end);
-+    run_interrupt(nmi_vector(),
-+                  frame_end > nmi_overshoot ? (frame_end - nmi_overshoot) : frame_end);
-     g_snes->inNmi = false;
-+    if (nmi_overshoot)
-+      g_cpu.master_cycles += nmi_overshoot;
+-    g_snes->inNmi = false;
++    ppudma_note_interrupt(true);
++    cpu_push_interrupt_frame_at(&g_cpu, s_resume_pc);
++    s_resume_pc = nmi_vector();
    }
  
    /* Run out the field, taking each interrupt at the beam position it latches
-@@ -170,12 +176,28 @@ void snes_beam_frame_driver_run_frame(void) {
+@@ -170,12 +181,28 @@ void snes_beam_frame_driver_run_frame(void) {
      if (s_wai_halted && irq_line_asserted())
        s_wai_halted = false;
      if (!s_wai_halted && !irq_wanted()) {
@@ -86,7 +102,7 @@ index d6086b3..8d916c1 100644
      }
      /* Past the boundary, an interrupt belongs to the next frame. Delivering
       * one with the deadline already spent made the handler yield on its first
-@@ -185,8 +207,20 @@ void snes_beam_frame_driver_run_frame(void) {
+@@ -185,8 +212,20 @@ void snes_beam_frame_driver_run_frame(void) {
      if (g_cpu.master_cycles >= frame_end)
        break;
      if (irq_wanted()) {
@@ -108,7 +124,7 @@ index d6086b3..8d916c1 100644
        continue;
      }
      /* Pay the beam what it owes first: those clocks can latch the next
-@@ -206,9 +240,16 @@ void snes_beam_frame_driver_run_frame(void) {
+@@ -206,9 +245,16 @@ void snes_beam_frame_driver_run_frame(void) {
      to_irq = snes_master_clocks_until_irq(g_snes);
      if (to_irq)
        to_irq += 1;
@@ -128,7 +144,7 @@ index d6086b3..8d916c1 100644
      if (next > frame_end)
        next = frame_end;
      advance_parked(next);
-@@ -268,4 +309,35 @@ void snes_beam_frame_driver_draw_ppu_frame_observed(
+@@ -268,4 +314,35 @@ void snes_beam_frame_driver_draw_ppu_frame_observed(
  void snes_beam_frame_driver_reset(void) {
    s_resume_pc = 0;
    s_wai_halted = false;
@@ -3318,7 +3334,7 @@ index 5088a31..9c6e7e8 100644
   * guest production clock against the host device clock, which needs to read the
   * ring at a fractional offset and retire a count it computes itself — so the
 diff --git a/runner/src/snes/interp_bridge.c b/runner/src/snes/interp_bridge.c
-index c1e48eb..d2ec9cf 100644
+index c1e48eb..cfce207 100644
 --- a/runner/src/snes/interp_bridge.c
 +++ b/runner/src/snes/interp_bridge.c
 @@ -61,7 +61,7 @@ static uint64_t bridge_bounce_flush_thresh(void) {
@@ -3535,7 +3551,17 @@ index c1e48eb..d2ec9cf 100644
      } else {
          static int warned;
          if (!warned) {
-@@ -1552,7 +1637,10 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+@@ -911,7 +996,8 @@ int interp_bridge_lle_master_deadline_reached(const CpuState *cpu) {
+     const int reached =
+         cpu && s_lle_sched_depth > 0 && s_interp_bounce_owner_depth > 0 &&
+         s_lle_master_deadline != 0 &&
+-        cpu->master_cycles >= s_lle_master_deadline;
++        (cpu->master_cycles >= s_lle_master_deadline ||
++         (!cpu->_flag_I && g_snes && g_snes->inIrq));
+     if (reached) {
+         s_lle_next_unwind_is_deadline = 1;
+         static int fired = -1;
+@@ -1552,7 +1638,10 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
          unsigned repeats;
      } QuiescentState;
      QuiescentState qring[64];
@@ -3547,7 +3573,7 @@ index c1e48eb..d2ec9cf 100644
      /* Stable-poll detector state: the architectural state at the last few
       * loop heads this frame branched back to (see the detector below). */
      typedef struct PollHeadState {
-@@ -1564,30 +1652,37 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+@@ -1564,30 +1653,37 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
          long step;
      } PollHeadState;
      PollHeadState poll_heads[4];
@@ -3597,7 +3623,7 @@ index c1e48eb..d2ec9cf 100644
      for (; steps < step_cap; steps++) {
          const uint32_t pc_before = ((uint32_t)in.k << 16) | in.pc;
  #ifdef SNESRECOMP_INTERP_PROFILE
-@@ -1620,13 +1715,9 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+@@ -1620,13 +1716,9 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
          /* SNESRECOMP_INTERP_PCTRACE=N: print the PC every N steps. For the case
           * the bail-time trace cannot reach -- a run that never bails and never
           * returns, where the question is simply "where is it". */
@@ -3613,7 +3639,7 @@ index c1e48eb..d2ec9cf 100644
  #if SNESRECOMP_REVERSE_DEBUG
          /* The reverse debugger must observe whichever execution tier owns the
           * next guest instruction. AOT blocks arrive through cpu_trace_block;
-@@ -1645,15 +1736,10 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+@@ -1645,15 +1737,10 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
           * starve the handler forever. */
          if (auto_quiescent && steps && !in.i && g_snes &&
              (g_snes->inIrq ||
@@ -3633,7 +3659,7 @@ index c1e48eb..d2ec9cf 100644
              lle_resume_set(pc_before, INTERP_RESUME_SITE_IRQ_PENDING, in.sp);
              sync_interp_to_cpu(&in,cpu);
              bridge_apu_flush(cpu);
-@@ -1670,7 +1756,8 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+@@ -1670,7 +1757,8 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
           * the wait; it executes the LDA $00D9 / BEQ loop with the same master
           * timing and IRQ/deadline sampling, but avoids the full interpreter bus
           * dispatch overhead in the battle vIRQ case. */
@@ -3643,7 +3669,7 @@ index c1e48eb..d2ec9cf 100644
              !s_interp_bus_timing_active && in.mf && !in.e && !in.dp &&
              in.k == 0xC0u && (in.pc == 0x84B2u || in.pc == 0x84B4u) &&
              g_snes->vIrqEnabled && g_snes->vTimer == 216u) {
-@@ -1773,7 +1860,8 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+@@ -1773,7 +1861,8 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
           * equals the sum of per-opcode advances), so jumping the beam to
           * the natural exit point and flushing the skipped SPC time is
           * state-exact. Disabled with SNESRECOMP_NO_VBLANK_FF=1. */
@@ -3653,7 +3679,7 @@ index c1e48eb..d2ec9cf 100644
              ((pc_before == 0xC8F425u || pc_before == 0xC8F42Au ||
                pc_before == 0xC8F40Fu || pc_before == 0xC8F414u ||
                pc_before == 0xCC0538u || pc_before == 0xCC053Du ||
-@@ -1926,77 +2014,71 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+@@ -1926,77 +2015,71 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
              }
          }
          if (auto_quiescent) {
@@ -3780,7 +3806,7 @@ index c1e48eb..d2ec9cf 100644
          }
          /* Opt-in control-flow tripwire: game code normally executes from the
           * LoROM $8000-$FFFF half of a bank.  If a return/jump crosses from ROM
-@@ -2074,7 +2156,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+@@ -2074,7 +2157,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
           * polls ($4212, APU ports, SA-1 / Super FX status) keep running here
           * where time advances. Only short backward transfers are loop heads;
           * the check is a handful of compares per taken back-branch. */
@@ -3789,7 +3815,7 @@ index c1e48eb..d2ec9cf 100644
              ((pc_before ^ edge_from) & 0xFF0000u) == 0 &&
              (uint16_t)pc_before < (uint16_t)edge_from &&
              (uint16_t)((uint16_t)edge_from - (uint16_t)pc_before) <= 64u) {
-@@ -2089,8 +2171,8 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+@@ -2089,8 +2172,8 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
              now.volatile_read_epoch = s_interp_volatile_read_epoch;
              now.step = steps;
              PollHeadState *slot = NULL;
@@ -3800,7 +3826,7 @@ index c1e48eb..d2ec9cf 100644
                      slot = &poll_heads[hi];
              if (slot && now.step - slot->step <= 256 &&
                  slot->a == now.a && slot->x == now.x && slot->y == now.y &&
-@@ -2101,10 +2183,16 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+@@ -2101,10 +2184,16 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                  slot->xf == now.xf && slot->e == now.e &&
                  slot->write_epoch == now.write_epoch &&
                  slot->volatile_read_epoch == now.volatile_read_epoch) {
@@ -3818,7 +3844,7 @@ index c1e48eb..d2ec9cf 100644
              *slot = now;
          }
          /* Canonical automatic-joypad wait used by synchronous message boxes:
-@@ -2307,21 +2395,17 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+@@ -2307,21 +2396,17 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
          /* Focused mode-switch trace (SNESRECOMP_XCE_TRACE=1): every interpreted
           * XCE with pc/frame/e-before — localizes which guest routine leaves the
           * frame in emulation mode when an A/B run splits on the E flag. */
@@ -3848,7 +3874,7 @@ index c1e48eb..d2ec9cf 100644
              itn++;
              extern int snes_frame_counter;
              ITraceRecentEnt *_g =
-@@ -2335,17 +2419,14 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+@@ -2335,17 +2420,14 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
              edge_from = pc_before & 0xFFFFFFu;
              edge_op = op;
              edge_expect = interp_fallthrough_pc(pc_before, op, in.mf, in.xf);
@@ -3873,7 +3899,7 @@ index c1e48eb..d2ec9cf 100644
          if (s_c2w) {
              static int s_c2w_n = 0;
              if (s_c2w_n < 3000 && pc_before >= 0xC2FC40u &&
-@@ -2384,10 +2465,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+@@ -2384,10 +2466,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
           * return-frame bank byte). Trap the FIRST such step and dump the
           * recent ring — the transfer that produced it is the last few lines.
           * Env-gated so it costs nothing in normal runs. */
@@ -3885,7 +3911,7 @@ index c1e48eb..d2ec9cf 100644
                  uint8_t _pbnk = (uint8_t)((pc_before >> 16) & 0xFF);
                  int _valid = (_pbnk <= 0x3F) ||
                               (_pbnk >= 0x80 && _pbnk <= 0xBF) ||
-@@ -2410,7 +2488,6 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+@@ -2410,7 +2489,6 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                      fflush(stderr);
                      exit(43);
                  }
@@ -3893,7 +3919,7 @@ index c1e48eb..d2ec9cf 100644
          }
  
          /* Subroutine calls: JSR abs (0x20, 3B), JSL (0x22, 4B),
-@@ -2480,41 +2557,22 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+@@ -2480,41 +2558,22 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
              snes_refresh_charge();
              cpu->coprocessor_master_cycles = cpu->master_cycles;
              if (g_snes) snes_sync_master_clock(g_snes, cpu->master_cycles);
@@ -3938,7 +3964,7 @@ index c1e48eb..d2ec9cf 100644
          if (s_cycw && pc_before >= s_cycw_lo && pc_before <= s_cycw_hi) {
              extern int snes_frame_counter;
              fprintf(stderr,
-@@ -2536,12 +2594,8 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+@@ -2536,12 +2595,8 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
               progress_dynamic_epoch != s_interp_dynamic_progress_epoch)) {
              progress_write_epoch=g_interp_bridge_write_epoch;
              progress_dynamic_epoch=s_interp_dynamic_progress_epoch;
@@ -4782,10 +4808,27 @@ index 9263633..2585703 100644
  // scanlines < height, BG3 (layer 2) is drawn as three chunks — source
  // [0,left_end) anchored to the LEFT border edge, [left_end,right_start)
 diff --git a/runner/src/snes/snes.c b/runner/src/snes/snes.c
-index 5c03cfe..a3b3625 100644
+index 5c03cfe..3fde4a0 100644
 --- a/runner/src/snes/snes.c
 +++ b/runner/src/snes/snes.c
-@@ -605,6 +605,18 @@ void snes_sync_master_clock(Snes *snes, uint64_t master_clock) {
+@@ -462,7 +462,7 @@ static uint32_t snes_advance_beam(Snes *snes, uint32_t clocks, bool check_irq) {
+         if (h >= 1364u) {
+           h = 0; v++; if (v >= 262u) v = 0;
+           if (v == 225u) { snes->rdnmiPending = true; ppu_rasterFieldBoundary(); }
+-          if (v == 0u) snes->rdnmiPending = false;
++          if (v == 0u) { snes->rdnmiPending = false; snes->inNmi = false; }
+         }
+         snes->hPos = (uint16_t)h;
+         snes->vPos = (uint16_t)v;
+@@ -497,6 +497,7 @@ static uint32_t snes_advance_beam(Snes *snes, uint32_t clocks, bool check_irq) {
+       if (v >= 262u) {
+         v = 0;
+         snes->rdnmiPending = false;
++        snes->inNmi = false;
+         if (check_irq && !snes->hdmaBeamOff)
+           dma_initHdma(snes->dma);
+         /* End of field. Armed the whole way round and nothing latched means
+@@ -605,6 +606,18 @@ void snes_sync_master_clock(Snes *snes, uint64_t master_clock) {
      return;
    }
    uint64_t delta=master_clock-snes->beamMasterLast;
