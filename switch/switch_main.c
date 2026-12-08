@@ -16,6 +16,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "thorhax_intro.h"
+
 int soe_desktop_main(int argc, char **argv);
 int snesrecomp_rom_cache_read(char *path_out, size_t max_len);
 int snesrecomp_rom_cache_write(const char *rom_path);
@@ -199,6 +201,11 @@ int main(int argc, char **argv) {
     return 1;
   }
 #endif
+
+  /* Play the Thorhax startup intro on cold boot before SDL2 opens video/audio. */
+  if (!relaunched) {
+    thorhax_intro_play();
+  }
 
   /* argv[0] is the executable. Without the launcher the positional ROM boots
    * straight in; the shared host verifies it against the generated code's

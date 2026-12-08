@@ -33,6 +33,7 @@ Major **True 16:9 Widescreen, 2-Player Co-op, Instant Quick-Cast Alchemy, Handhe
   - **Auto-Save Slot on Exit (`Slot 0`) + Instant Audio Resume + Slot Management**: Automatically saves `saves/save0.sav` + preview thumbnail on clean exit / Return to Launcher with immediate DSP/BGM audio activation on load, plus two-step confirmed **Delete Slot**.
   - **Independent Docked / Handheld Display Profiles**: Automatically saves and swaps separate Docked (`1920×1080`) and Handheld (`1280×720`) display settings (`Widescreen`, `Aspect`, `IntegerScale`, `Scanlines`, `LinearFiltering`) on live dock/undock (`AppletHookType_OnOperationMode`).
   - **SNES Box Art NRO Icon**: Custom `256×256` SNES box art launcher icon (`switch/icon.jpg`).
+  - **Thorhax Startup Intro Video**: Hardware-smooth embedded MPEG-1/PCM cold-boot intro (`-` + `+` skips anytime; any face/shoulder button skips after 3 seconds).
 - **Audio & DSP Controls (`Audio & DSP` Quick Menu Page)**:
   - **Master Volume** (`0–100%` in 5% steps), **DSP Interpolation** (`SNES Gaussian` [bit-exact default], `Linear`, `Catmull-Rom Cubic`), and **Stereo Width** (`Mono` / `Narrow` / `Normal` / `Wide`).
 - **Locked `60.0 fps` at Stock `1020 MHz` Switch Clocks**:

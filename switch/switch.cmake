@@ -10,8 +10,11 @@ set(SOE_SWITCH_APP_VERSION "1.1.0" CACHE STRING "NRO version" FORCE)
 option(SOE_SWITCH_LAUNCHER "Include the Dear ImGui launcher (Mods, Controls, Settings)" ON)
 set(SOE_SWITCH_ICON "${CMAKE_CURRENT_LIST_DIR}/icon.jpg" CACHE FILEPATH "NRO icon (256x256 JPEG)")
 
+include("${CMAKE_CURRENT_LIST_DIR}/thorhax_intro/thorhax_intro.cmake")
+
 function(soe_switch_target target)
     target_sources(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/switch/switch_main.c)
+    thorhax_intro_add(${target})
     target_compile_definitions(${target} PRIVATE SOE_DESKTOP_ENTRY=soe_desktop_main)
     target_include_directories(${target} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/switch/compat)
