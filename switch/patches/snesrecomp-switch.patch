@@ -4808,7 +4808,7 @@ index 9263633..2585703 100644
  // scanlines < height, BG3 (layer 2) is drawn as three chunks — source
  // [0,left_end) anchored to the LEFT border edge, [left_end,right_start)
 diff --git a/runner/src/snes/snes.c b/runner/src/snes/snes.c
-index 5c03cfe..3fde4a0 100644
+index 5c03cfe..16a924d 100644
 --- a/runner/src/snes/snes.c
 +++ b/runner/src/snes/snes.c
 @@ -462,7 +462,7 @@ static uint32_t snes_advance_beam(Snes *snes, uint32_t clocks, bool check_irq) {
@@ -4828,7 +4828,21 @@ index 5c03cfe..3fde4a0 100644
          if (check_irq && !snes->hdmaBeamOff)
            dma_initHdma(snes->dma);
          /* End of field. Armed the whole way round and nothing latched means
-@@ -605,6 +606,18 @@ void snes_sync_master_clock(Snes *snes, uint64_t master_clock) {
+@@ -600,11 +601,32 @@ void snes_beam_hold(int hold) { s_beam_hold = hold; }
+ 
+ void snes_sync_master_clock(Snes *snes, uint64_t master_clock) {
+   if (s_beam_hold) return;
++  /* Hold the beam at the exact hardware IRQ latch point while an unmasked IRQ
++   * is pending and waiting for the current AOT basic block to yield. Without
++   * this, multiple register/DMA writes in one AOT block (e.g. Secret of
++   * Evermore's dialog font WRAM-DMA loop at $8C:AF45) walk beamMasterLast
++   * hundreds of clocks past V=1 H=$70 before the IRQ is taken, pushing the
++   * V=1 handler past V=2 H=$80 and dropping the entire frame's parallax chain.
++   * When I=1 (inside SEI or inside an IRQ handler before $4211 ACK), the beam
++   * advances normally. */
++  if (snes->inIrq && !g_cpu._flag_I) return;
+   if (master_clock < snes->beamMasterLast) {
+     snes->beamMasterLast = master_clock;
      return;
    }
    uint64_t delta=master_clock-snes->beamMasterLast;
