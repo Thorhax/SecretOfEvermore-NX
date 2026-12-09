@@ -68,8 +68,10 @@ static bool SoeWidescreen_IsGameplay(Ppu *ppu, Snes *snes) {
     /* During forced blank or full fade-to-black transitions keep margins black. */
     if ((ppu->inidisp & 0x80) != 0 || (ppu->inidisp & 0x0Fu) == 0) return false;
 
-    /* Keep mosaic warp / boss transition effects cleanly framed. */
-    if ((ppu->mosaic & 0xF0u) != 0 && (ppu->mosaic & 0x03u) != 0) return false;
+    /* Keep mosaic warp / boss transition effects cleanly framed. Ignore
+     * BG1-only subscreen flicker mosaic (Dark Forest torchlight $2106=0x11..0x31)
+     * where world ground BG2 (bit 1) is unmosaicked. */
+    if ((ppu->mosaic & 0xF0u) != 0 && (ppu->mosaic & 0x02u) != 0) return false;
 
     /* Keep HDMA circle wipes, dark-cave torchlight spotlights, and partial
      * boss-arena window clips cleanly framed so unmasked tiles never leak into
@@ -234,10 +236,15 @@ static void SoeWidescreen_PrestreamTiles(Ppu *ppu, Snes *snes,
     /* Stream BG1 ($010E/$0110, rec+0) and BG2 ($0112/$0114, rec+2) each at its
      * own exact rendered world scroll. Parallax layers (e.g. 1.25x overhead
      * foliage on BG1) use the full [0 .. map_tiles_w-1] tilemap extent and
-     * verify interior VRAM parity against $7F:0000 to protect BG boss arenas. */
+     * verify interior VRAM parity against $7F:0000 to protect BG boss arenas.
+     * On mid-frame horizontal raster-IRQ maps ($7E:241F >= 3, e.g. Nobilia
+     * Colosseum multi-band crowd parallax), ppu->hScroll at V=225 holds the
+     * bottom crowd band rather than the arena floor, so trust WRAM wx directly
+     * when dy matches. */
     static const uint16_t kScrollXAddr[2] = { 0x010Eu, 0x0112u };
     static const uint16_t kScrollYAddr[2] = { 0x0110u, 0x0114u };
     const uint32_t bg_bases[2] = { bg1_base, bg2_base };
+    const bool has_hscroll_irq = (snes->ram[0x241F] >= 3u);
 
     for (int layer = 0; layer < 2; ++layer) {
         uint16_t wx = soe_wram_u16(snes->ram, kScrollXAddr[layer]);
@@ -246,8 +253,17 @@ static void SoeWidescreen_PrestreamTiles(Ppu *ppu, Snes *snes,
         if (dx > 256) dx -= 512;
         int dy = (int)((ppu->vScroll[layer] - wy) & 0x1FFu);
         if (dy > 256) dy -= 512;
-        if (dx < -24 || dx > 24 || dy < -24 || dy > 24)
+        if (dy < -24 || dy > 24)
             continue;
+        if (dx < -24 || dx > 24) {
+            if (!has_hscroll_irq)
+                continue;
+            dx = 0;
+        } else if (has_hscroll_irq) {
+            /* Mid-frame H-scroll IRQ may also have shifted ppu->hScroll by
+             * <= 24 px (e.g. Colosseum crowd near top/left); keep arena wx. */
+            dx = 0;
+        }
 
         int rx = (int)(int16_t)wx + dx;
         int ry = (int)(int16_t)wy + 1 + dy;
@@ -382,14 +398,15 @@ static bool SoeWidescreen_ComputeMargins(const Ppu *ppu, const Snes *snes,
      * world camera from BG2 (arena background) or BG1 when within +/-24px so
      * edge clamping and tile pre-streaming never have a 1-frame scroll skew. */
     if (use_ppu_scroll) {
+        const bool has_hscroll_irq = (snes->ram[0x241F] >= 3u);
         int layer = 1;
-        int dx = (int)((ppu->hScroll[layer] - cam_x) & 0x1FFu);
+        int dx = has_hscroll_irq ? 0 : (int)((ppu->hScroll[layer] - cam_x) & 0x1FFu);
         if (dx > 256) dx -= 512;
         int dy = (int)((ppu->vScroll[layer] - cam_y) & 0x1FFu);
         if (dy > 256) dy -= 512;
         if (dx < -24 || dx > 24 || dy < -24 || dy > 24) {
             layer = 0;
-            dx = (int)((ppu->hScroll[layer] - cam_x) & 0x1FFu);
+            dx = has_hscroll_irq ? 0 : (int)((ppu->hScroll[layer] - cam_x) & 0x1FFu);
             if (dx > 256) dx -= 512;
             dy = (int)((ppu->vScroll[layer] - cam_y) & 0x1FFu);
             if (dy > 256) dy -= 512;

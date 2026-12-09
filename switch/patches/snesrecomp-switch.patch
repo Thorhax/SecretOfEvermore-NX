@@ -3980,7 +3980,7 @@ index c1e48eb..cfce207 100644
          }
  
 diff --git a/runner/src/snes/ppu.c b/runner/src/snes/ppu.c
-index 25dcfe0..c0bab58 100644
+index 25dcfe0..b8ab548 100644
 --- a/runner/src/snes/ppu.c
 +++ b/runner/src/snes/ppu.c
 @@ -104,6 +104,7 @@ void ppu_reset(Ppu* ppu) {
@@ -4106,7 +4106,58 @@ index 25dcfe0..c0bab58 100644
               ~(size_t)3;
    if (e > kPpuBufWidth)
      e = kPpuBufWidth;
-@@ -829,6 +892,19 @@ void ppu_runLine(Ppu* ppu, int line) {
+@@ -693,11 +756,16 @@ static inline void ClearBackdrop(const Ppu *ppu, PpuPixelPrioBufs *buf) {
+ 
+ // mosaicModulo is sized for the logical 256-wide screen, but widescreen window
+ // edges can fall in the border (negative on the left, >=256 on the right).
+-// Clamp the lookup so the rare mosaic+widescreen combination stays in-bounds;
+-// border mosaic alignment is approximate but never reads out of range. With
+-// extra==0 (authentic) every index is already in [0,256), so this is a no-op.
+-static inline uint8 PpuMosaicAt(Ppu *ppu, int i) {
+-  return ppu->mosaicModulo[(unsigned)i < (unsigned)kPpuXPixels ? i : (i < 0 ? 0 : kPpuXPixels - 1)];
++// Compute exact signed mosaic alignment outside [0, 256) so widescreen mosaic
++// layers (e.g. Secret of Evermore Dark Forest torchlight) stay smooth edge-to-edge.
++static inline int PpuMosaicAt(Ppu *ppu, int i) {
++  if ((unsigned)i < (unsigned)kPpuXPixels)
++    return ppu->mosaicModulo[i];
++  int mod = PPU_mosaicSize(ppu);
++  if (mod <= 1) return i;
++  int rem = i % mod;
++  if (rem < 0) rem += mod;
++  return i - rem;
+ }
+ 
+ /* Frame of the last OAM ring snapshot; see the note in ppu_runLine. Debug
+@@ -802,17 +870,18 @@ void ppu_runLine(Ppu* ppu, int line) {
+     s_oam_snap_frame = snes_frame_counter;
+     debug_server_on_oam_render();
+   }
+-  if(line == 0) {
+-    if (PPU_mosaicSize(ppu) != ppu->lastMosaicModulo) {
+-      int mod = PPU_mosaicSize(ppu);
+-      ppu->lastMosaicModulo = mod;
+-      for (int i = 0, j = 0; i < countof(ppu->mosaicModulo); i++) {
+-        ppu->mosaicModulo[i] = i - j;
+-        j = (j + 1 == mod ? 0 : j + 1);
+-      }
++  /* Rebuild mosaicModulo whenever $2106 mosaic size changes, on ANY line:
++   * frame-model hosts render visible lines 1..224 without calling line 0, and
++   * games like Secret of Evermore (Dark Forest) update $2106 mid-frame. */
++  if (PPU_mosaicSize(ppu) != ppu->lastMosaicModulo) {
++    int mod = PPU_mosaicSize(ppu);
++    ppu->lastMosaicModulo = mod;
++    for (int i = 0, j = 0; i < countof(ppu->mosaicModulo); i++) {
++      ppu->mosaicModulo[i] = i - j;
++      j = (j + 1 == mod ? 0 : j + 1);
+     }
+-
+-
++  }
++  if(line == 0) {
+     // pre-render line
+     // TODO: this now happens halfway into the first line
+     ppu->mosaicStartLine = 1;
+@@ -829,6 +898,19 @@ void ppu_runLine(Ppu* ppu, int line) {
          ((i << 3) | (i >> 2)) * ppu_brightness / 15;
        // Store 31 extra entries to remove the need for clamping to 31.
        memset(&ppu->brightnessMult[32], ppu->brightnessMult[31], 31);
@@ -4126,7 +4177,7 @@ index 25dcfe0..c0bab58 100644
      }
  
      // evaluate sprites
-@@ -1278,13 +1354,100 @@ static void PpuDrawBackgroundBig(Ppu *ppu, PpuPixelPrioBufs *dstbuf, uint y,
+@@ -1278,13 +1360,100 @@ static void PpuDrawBackgroundBig(Ppu *ppu, PpuPixelPrioBufs *dstbuf, uint y,
    if (((sy >> 9) & 1) && PPU_bgTilemapHigher(ppu, layer))
      sc_row += PPU_bgTilemapWider(ppu, layer) ? 0x800 : 0x400;
  
@@ -4228,7 +4279,7 @@ index 25dcfe0..c0bab58 100644
      for (int screen_x = left; screen_x < right; screen_x++, dstz++) {
        const int mx = mosaic ? PpuMosaicAt(ppu, screen_x) : screen_x;
        const int sx = mx + ppu->hScroll[layer];
-@@ -1571,8 +1734,26 @@ static void PpuDrawBackground_2bpp(Ppu *ppu, PpuPixelPrioBufs *dstbuf, uint y, b
+@@ -1571,8 +1740,26 @@ static void PpuDrawBackground_2bpp(Ppu *ppu, PpuPixelPrioBufs *dstbuf, uint y, b
      win.edges[5] = 256 + ppu->extraLeftRight;
      ws_bias[0] = ppu->extraLeftRight;
      ws_bias[4] = -(int16)ppu->extraLeftRight;
@@ -4257,7 +4308,7 @@ index 25dcfe0..c0bab58 100644
    }
    y += ppu->vScroll[layer];
    int sc_offs = PPU_bgTilemapAdr(ppu, layer) + (((y >> 3) & 0x1f) << 5);
-@@ -2236,6 +2417,195 @@ static void PpuFinishBackgroundOverlay(Ppu *ppu, uint y, bool sub,
+@@ -2236,6 +2423,195 @@ static void PpuFinishBackgroundOverlay(Ppu *ppu, uint y, bool sub,
    }
  }
  
@@ -4453,7 +4504,7 @@ index 25dcfe0..c0bab58 100644
  static void PpuDrawBackgrounds(Ppu *ppu, int y, bool sub) {
    // Top 4 bits contain the prio level, and bottom 4 bits the layer type.
    // SPRITE_PRIO_TO_PRIO can be used to convert from obj prio to this prio.
-@@ -2330,7 +2700,19 @@ static void PpuDrawBackgrounds(Ppu *ppu, int y, bool sub) {
+@@ -2330,7 +2706,19 @@ static void PpuDrawBackgrounds(Ppu *ppu, int y, bool sub) {
      else
        PpuDrawBackground_4bpp(ppu, &ppu->bgBuffers[sub], y, sub, 1,
                               0xb100, 0x7100);
@@ -4474,7 +4525,7 @@ index 25dcfe0..c0bab58 100644
      // mode 7
      PpuPixelPrioBufs *layerbuf = PpuBeginBackgroundOverlay(ppu, y, sub, 0);
      PpuDrawBackground_mode7(ppu, layerbuf, y, sub, 0x5000);
-@@ -2348,6 +2730,14 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
+@@ -2348,6 +2736,14 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
      memset(dst, 0, n);
      return;
    }
@@ -4489,7 +4540,7 @@ index 25dcfe0..c0bab58 100644
  
    // Default background is backdrop
    ClearBackdrop(ppu, &ppu->bgBuffers[0]);
-@@ -2420,11 +2810,51 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
+@@ -2420,11 +2816,51 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
  
    uint32 *dst = (uint32*)&ppu->renderBuffer[(y - 1) * ppu->renderPitch], *dst_org = dst;
  
@@ -4542,7 +4593,7 @@ index 25dcfe0..c0bab58 100644
    uint32 windex = 0;
    do {
      uint32 left = cwin.edges[windex] + kPpuExtraLeftRight, right = cwin.edges[windex + 1] + kPpuExtraLeftRight;
-@@ -2432,73 +2862,142 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
+@@ -2432,73 +2868,142 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
      uint32 clip_color_mask = (cw_clip_math & 1) ? 0x1f : 0;
      uint32 math_enabled_cur = PPU_mathEnabled(ppu) & ((cw_clip_math & 0x100) ? -1 : 0);
      uint32 fixed_color = ppu->fixedColor;
@@ -4735,7 +4786,7 @@ index 25dcfe0..c0bab58 100644
      }
    } while (cw_clip_math >>= 1, ++windex < cwin.nr);
  
-@@ -2665,6 +3164,9 @@ static bool PpuWidescreenHudOamSlot(Ppu *ppu, uint8_t index, uint8_t y) {
+@@ -2665,6 +3170,9 @@ static bool PpuWidescreenHudOamSlot(Ppu *ppu, uint8_t index, uint8_t y) {
  
  static int PpuAdjustWidescreenHudOamX(Ppu *ppu, uint8_t index, uint8_t y,
                                        int x) {
@@ -4745,7 +4796,7 @@ index 25dcfe0..c0bab58 100644
    const bool full_budget = (ppu->wsHudSplitHeight & 0x80) != 0;
    const int left_extra =
        full_budget ? ppu->extraLeftRight : ppu->extraLeftCur;
-@@ -3574,6 +4076,7 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
+@@ -3574,6 +4082,7 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
          ppu->cgramBuffer = val;
        } else {
          ppu->cgram[ppu->cgramPointer++] = (val << 8) | ppu->cgramBuffer;
