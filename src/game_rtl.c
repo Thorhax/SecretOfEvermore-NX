@@ -58,6 +58,7 @@ void GameSessionReset(void)
 {
     GameInitialize();
     SoeWidescreen_ResetOamHooks();
+    SoeCheats_OnReset();
     SoeQol_OnReset();
     snes_beam_frame_driver_reset();
 }
@@ -81,6 +82,7 @@ static void GameOnStateLoaded(uint32 version)
     (void)version;
     RtlApplyExecutionState();
     GameInitialize();
+    SoeCheats_OnReset();
     SoeQol_OnReset();
 }
 

@@ -9,11 +9,17 @@ SoeCheatsConfig g_soe_cheats = {
     .god_mode           = false,
     .fast_alchemy       = false,
     .max_ingredients    = false,
+    .no_ingredient_cost = false,
     .unlock_all_weapons = false,
     .unlock_all_magic   = false,
+    .unlock_all_armor   = false,
+    .unlock_all_collars = false,
     .max_currency       = false,
     .quick_level_up     = false,
 };
+
+static bool    s_ing_baseline_valid = false;
+static uint8_t s_ing_baseline[22];
 
 static inline uint16_t rd_u16(const uint8_t *ram, uint32_t addr) {
     return (uint16_t)ram[addr] | ((uint16_t)ram[addr + 1] << 8);
@@ -56,20 +62,34 @@ static bool soe_cheats_in_gameplay(const Snes *snes) {
 }
 
 void SoeCheats_Init(void) {
-    /* All cheats default to disabled; activated via mod manifest toggles. */
+    /* All cheats default to disabled; activated via Quick Menu or mod toggles. */
+    s_ing_baseline_valid = false;
+}
+
+void SoeCheats_OnReset(void) {
+    s_ing_baseline_valid = false;
 }
 
 void SoeCheats_SetInstantCharge(bool enable) { g_soe_cheats.instant_charge = enable; }
 void SoeCheats_SetGodMode(bool enable) { g_soe_cheats.god_mode = enable; }
 void SoeCheats_SetFastAlchemy(bool enable) { g_soe_cheats.fast_alchemy = enable; }
 void SoeCheats_SetMaxIngredients(bool enable) { g_soe_cheats.max_ingredients = enable; }
+void SoeCheats_SetNoIngredientCost(bool enable) {
+    g_soe_cheats.no_ingredient_cost = enable;
+    if (!enable) s_ing_baseline_valid = false;
+}
 void SoeCheats_SetUnlockWeapons(bool enable) { g_soe_cheats.unlock_all_weapons = enable; }
 void SoeCheats_SetUnlockMagic(bool enable) { g_soe_cheats.unlock_all_magic = enable; }
+void SoeCheats_SetUnlockArmor(bool enable) { g_soe_cheats.unlock_all_armor = enable; }
+void SoeCheats_SetUnlockCollars(bool enable) { g_soe_cheats.unlock_all_collars = enable; }
 void SoeCheats_SetMaxCurrency(bool enable) { g_soe_cheats.max_currency = enable; }
 void SoeCheats_SetQuickLevelUp(bool enable) { g_soe_cheats.quick_level_up = enable; }
 
 void SoeCheats_ApplyFrame(Snes *snes) {
-    if (!soe_cheats_in_gameplay(snes)) return;
+    if (!soe_cheats_in_gameplay(snes)) {
+        s_ing_baseline_valid = false;
+        return;
+    }
     uint8_t *ram = snes->ram;
 
     /* 1. Instant Weapon Stamina / 100% Attack Gauge
@@ -106,10 +126,47 @@ void SoeCheats_ApplyFrame(Snes *snes) {
         }
     }
 
+    /* 3b. No Ingredient Usage (prevent Alchemy casts from decrementing counts)
+     * Tracks a live per-ingredient high-water mark across $7E:22FF..$7E:2314
+     * (reset on state load, reset, or File Select). Buying/sniffing still raises
+     * counts normally, while casting restores any decrease on the next frame. */
+    if (g_soe_cheats.no_ingredient_cost) {
+        if (!s_ing_baseline_valid) {
+            memcpy(s_ing_baseline, ram + 0x22FF, sizeof(s_ing_baseline));
+            s_ing_baseline_valid = true;
+        } else {
+            for (uint32_t i = 0; i < 22u; ++i) {
+                uint8_t cur = ram[0x22FFu + i];
+                if (cur < s_ing_baseline[i]) {
+                    ram[0x22FFu + i] = s_ing_baseline[i];
+                } else {
+                    s_ing_baseline[i] = cur;
+                }
+            }
+        }
+    }
+
     /* 4. Unlock All 14 Weapons ($7E:22DA..$7E:22DB bitmask 0x7FFE, bits 1..14) */
     if (g_soe_cheats.unlock_all_weapons) {
         ram[0x22DA] |= 0xFE;
         ram[0x22DB] |= 0x7F;
+    }
+
+    /* 4b. Unlock All Boy Armor ($7E:231D..$7E:2340: 12 Vests, 12 Helms, 12 Arms).
+     * Verified at $8E:xxxx (LDX #$231D / LDA $7E231D,X). Only fills zero slots
+     * so existing counts > 1 are preserved. */
+    if (g_soe_cheats.unlock_all_armor) {
+        for (uint32_t a = 0x231Du; a <= 0x2340u; ++a) {
+            if (ram[a] == 0) ram[a] = 1;
+        }
+    }
+
+    /* 4c. Unlock All 4 Dog Collars ($7E:2341..$7E:2344: Leather..Spot's Collar).
+     * Verified at $8E:xxxx (LDX #$2341). */
+    if (g_soe_cheats.unlock_all_collars) {
+        for (uint32_t a = 0x2341u; a <= 0x2344u; ++a) {
+            if (ram[a] == 0) ram[a] = 1;
+        }
     }
 
     /* 5. Unlock All 35 Alchemy Formulas ($7E:2258..$7E:225C, bits 0..34).

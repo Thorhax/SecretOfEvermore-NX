@@ -54,7 +54,7 @@ constexpr uint32_t kChordSaveState = SNES_PAD_SELECT | SNES_PAD_R;     /* Select
 constexpr uint32_t kRepeatDelayMs  = 340;
 constexpr uint32_t kRepeatRateMs   = 90;
 
-constexpr int kCheatCount = 7;
+constexpr int kCheatCount = 11;
 
 const SnesDesktopHostOverlayApi *g_api = nullptr;
 
@@ -346,44 +346,51 @@ int ItemCount() {
 
 const char *CheatName(int idx) {
     switch (idx) {
-        case 0: return "Infinite Stamina (Attack & Sprint)";
-        case 1: return "Full Health (God Mode)";
-        case 2: return "Fast Alchemy Leveling";
-        case 3: return "99 Alchemy Ingredients";
-        case 4: return "All Weapons & Spells";
-        case 5: return "Infinite Currency (999,999)";
-        case 6: return "Quick Level Up (1 XP)";
+        case 0:  return "Infinite Stamina (Attack & Sprint)";
+        case 1:  return "Full Health (God Mode)";
+        case 2:  return "Fast Alchemy Leveling";
+        case 3:  return "Learn All Alchemy Spells";
+        case 4:  return "99 of Every Ingredient";
+        case 5:  return "No Ingredient Usage (Free Casts)";
+        case 6:  return "All Weapons";
+        case 7:  return "All Armor (Vests, Helms, Arms)";
+        case 8:  return "All Dog Collars";
+        case 9:  return "Infinite Currency (999,999)";
+        case 10: return "Quick Level Up (1 XP)";
         default: return "";
     }
 }
 
 bool CheatEnabled(int idx) {
     switch (idx) {
-        case 0: return g_soe_cheats.instant_charge;
-        case 1: return g_soe_cheats.god_mode;
-        case 2: return g_soe_cheats.fast_alchemy;
-        case 3: return g_soe_cheats.max_ingredients;
-        case 4: return g_soe_cheats.unlock_all_weapons || g_soe_cheats.unlock_all_magic;
-        case 5: return g_soe_cheats.max_currency;
-        case 6: return g_soe_cheats.quick_level_up;
+        case 0:  return g_soe_cheats.instant_charge;
+        case 1:  return g_soe_cheats.god_mode;
+        case 2:  return g_soe_cheats.fast_alchemy;
+        case 3:  return g_soe_cheats.unlock_all_magic;
+        case 4:  return g_soe_cheats.max_ingredients;
+        case 5:  return g_soe_cheats.no_ingredient_cost;
+        case 6:  return g_soe_cheats.unlock_all_weapons;
+        case 7:  return g_soe_cheats.unlock_all_armor;
+        case 8:  return g_soe_cheats.unlock_all_collars;
+        case 9:  return g_soe_cheats.max_currency;
+        case 10: return g_soe_cheats.quick_level_up;
         default: return false;
     }
 }
 
 void ToggleCheat(int idx) {
     switch (idx) {
-        case 0: SoeCheats_SetInstantCharge(!g_soe_cheats.instant_charge); break;
-        case 1: SoeCheats_SetGodMode(!g_soe_cheats.god_mode); break;
-        case 2: SoeCheats_SetFastAlchemy(!g_soe_cheats.fast_alchemy); break;
-        case 3: SoeCheats_SetMaxIngredients(!g_soe_cheats.max_ingredients); break;
-        case 4: {
-            bool on = !(g_soe_cheats.unlock_all_weapons || g_soe_cheats.unlock_all_magic);
-            SoeCheats_SetUnlockWeapons(on);
-            SoeCheats_SetUnlockMagic(on);
-            break;
-        }
-        case 5: SoeCheats_SetMaxCurrency(!g_soe_cheats.max_currency); break;
-        case 6: SoeCheats_SetQuickLevelUp(!g_soe_cheats.quick_level_up); break;
+        case 0:  SoeCheats_SetInstantCharge(!g_soe_cheats.instant_charge); break;
+        case 1:  SoeCheats_SetGodMode(!g_soe_cheats.god_mode); break;
+        case 2:  SoeCheats_SetFastAlchemy(!g_soe_cheats.fast_alchemy); break;
+        case 3:  SoeCheats_SetUnlockMagic(!g_soe_cheats.unlock_all_magic); break;
+        case 4:  SoeCheats_SetMaxIngredients(!g_soe_cheats.max_ingredients); break;
+        case 5:  SoeCheats_SetNoIngredientCost(!g_soe_cheats.no_ingredient_cost); break;
+        case 6:  SoeCheats_SetUnlockWeapons(!g_soe_cheats.unlock_all_weapons); break;
+        case 7:  SoeCheats_SetUnlockArmor(!g_soe_cheats.unlock_all_armor); break;
+        case 8:  SoeCheats_SetUnlockCollars(!g_soe_cheats.unlock_all_collars); break;
+        case 9:  SoeCheats_SetMaxCurrency(!g_soe_cheats.max_currency); break;
+        case 10: SoeCheats_SetQuickLevelUp(!g_soe_cheats.quick_level_up); break;
         default: break;
     }
 }
