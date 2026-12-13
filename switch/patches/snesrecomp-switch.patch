@@ -3980,7 +3980,7 @@ index c1e48eb..cfce207 100644
          }
  
 diff --git a/runner/src/snes/ppu.c b/runner/src/snes/ppu.c
-index 25dcfe0..eb48f45 100644
+index 25dcfe0..179f4ce 100644
 --- a/runner/src/snes/ppu.c
 +++ b/runner/src/snes/ppu.c
 @@ -104,6 +104,7 @@ void ppu_reset(Ppu* ppu) {
@@ -4039,7 +4039,7 @@ index 25dcfe0..eb48f45 100644
    PpuResetLayerPolicies(ppu);
  }
  
-@@ -347,6 +367,42 @@ void PpuSetExtraSideSpace(Ppu *ppu, int left, int right, int bottom) {
+@@ -347,6 +367,52 @@ void PpuSetExtraSideSpace(Ppu *ppu, int left, int right, int bottom) {
    ppu->extraLeftCur = (uint16_t)IntMin(IntMax(left, 0), ppu->extraLeftRight);
    ppu->extraRightCur = (uint16_t)IntMin(IntMax(right, 0), ppu->extraLeftRight);
    ppu->extraBottomCur = (uint8_t)IntMin(IntMax(bottom, 0), 16);
@@ -4079,10 +4079,20 @@ index 25dcfe0..eb48f45 100644
 +    ppu->wsOamShiftSlot = 0;
 +    ppu->wsOamShiftActive = 0;
 +  }
++}
++
++void PpuSetWsMode7Horizon(Ppu *ppu, bool extend_margins, bool soft_glare) {
++  if (!ppu) return;
++  ppu->wsMode7HorizonExtend = extend_margins ? 1 : 0;
++  uint8_t soft = soft_glare ? 1 : 0;
++  if (ppu->wsMode7SoftHorizon != soft) {
++    ppu->wsMode7SoftHorizon = soft;
++    ppu->cgramRgbDirty = 1;
++  }
  }
  
  void PpuSetWidescreenHudSplit(Ppu *ppu, uint8_t height, uint8_t left_end,
-@@ -668,11 +724,18 @@ void ppu_handleVblank(Ppu* ppu) {
+@@ -668,11 +734,18 @@ void ppu_handleVblank(Ppu* ppu) {
  // writes.
  static inline void PpuActiveSpan(const Ppu *ppu, size_t *begin,
                                   size_t *end) {
@@ -4106,7 +4116,7 @@ index 25dcfe0..eb48f45 100644
               ~(size_t)3;
    if (e > kPpuBufWidth)
      e = kPpuBufWidth;
-@@ -693,11 +756,16 @@ static inline void ClearBackdrop(const Ppu *ppu, PpuPixelPrioBufs *buf) {
+@@ -693,11 +766,16 @@ static inline void ClearBackdrop(const Ppu *ppu, PpuPixelPrioBufs *buf) {
  
  // mosaicModulo is sized for the logical 256-wide screen, but widescreen window
  // edges can fall in the border (negative on the left, >=256 on the right).
@@ -4128,7 +4138,7 @@ index 25dcfe0..eb48f45 100644
  }
  
  /* Frame of the last OAM ring snapshot; see the note in ppu_runLine. Debug
-@@ -802,17 +870,18 @@ void ppu_runLine(Ppu* ppu, int line) {
+@@ -802,17 +880,18 @@ void ppu_runLine(Ppu* ppu, int line) {
      s_oam_snap_frame = snes_frame_counter;
      debug_server_on_oam_render();
    }
@@ -4157,7 +4167,7 @@ index 25dcfe0..eb48f45 100644
      // pre-render line
      // TODO: this now happens halfway into the first line
      ppu->mosaicStartLine = 1;
-@@ -829,6 +898,19 @@ void ppu_runLine(Ppu* ppu, int line) {
+@@ -829,6 +908,19 @@ void ppu_runLine(Ppu* ppu, int line) {
          ((i << 3) | (i >> 2)) * ppu_brightness / 15;
        // Store 31 extra entries to remove the need for clamping to 31.
        memset(&ppu->brightnessMult[32], ppu->brightnessMult[31], 31);
@@ -4177,7 +4187,7 @@ index 25dcfe0..eb48f45 100644
      }
  
      // evaluate sprites
-@@ -1278,13 +1360,100 @@ static void PpuDrawBackgroundBig(Ppu *ppu, PpuPixelPrioBufs *dstbuf, uint y,
+@@ -1278,13 +1370,100 @@ static void PpuDrawBackgroundBig(Ppu *ppu, PpuPixelPrioBufs *dstbuf, uint y,
    if (((sy >> 9) & 1) && PPU_bgTilemapHigher(ppu, layer))
      sc_row += PPU_bgTilemapWider(ppu, layer) ? 0x800 : 0x400;
  
@@ -4279,7 +4289,7 @@ index 25dcfe0..eb48f45 100644
      for (int screen_x = left; screen_x < right; screen_x++, dstz++) {
        const int mx = mosaic ? PpuMosaicAt(ppu, screen_x) : screen_x;
        const int sx = mx + ppu->hScroll[layer];
-@@ -1571,8 +1740,26 @@ static void PpuDrawBackground_2bpp(Ppu *ppu, PpuPixelPrioBufs *dstbuf, uint y, b
+@@ -1571,8 +1750,26 @@ static void PpuDrawBackground_2bpp(Ppu *ppu, PpuPixelPrioBufs *dstbuf, uint y, b
      win.edges[5] = 256 + ppu->extraLeftRight;
      ws_bias[0] = ppu->extraLeftRight;
      ws_bias[4] = -(int16)ppu->extraLeftRight;
@@ -4308,7 +4318,7 @@ index 25dcfe0..eb48f45 100644
    }
    y += ppu->vScroll[layer];
    int sc_offs = PPU_bgTilemapAdr(ppu, layer) + (((y >> 3) & 0x1f) << 5);
-@@ -2236,6 +2423,195 @@ static void PpuFinishBackgroundOverlay(Ppu *ppu, uint y, bool sub,
+@@ -2236,6 +2433,195 @@ static void PpuFinishBackgroundOverlay(Ppu *ppu, uint y, bool sub,
    }
  }
  
@@ -4504,7 +4514,7 @@ index 25dcfe0..eb48f45 100644
  static void PpuDrawBackgrounds(Ppu *ppu, int y, bool sub) {
    // Top 4 bits contain the prio level, and bottom 4 bits the layer type.
    // SPRITE_PRIO_TO_PRIO can be used to convert from obj prio to this prio.
-@@ -2330,7 +2706,19 @@ static void PpuDrawBackgrounds(Ppu *ppu, int y, bool sub) {
+@@ -2330,7 +2716,19 @@ static void PpuDrawBackgrounds(Ppu *ppu, int y, bool sub) {
      else
        PpuDrawBackground_4bpp(ppu, &ppu->bgBuffers[sub], y, sub, 1,
                               0xb100, 0x7100);
@@ -4525,7 +4535,7 @@ index 25dcfe0..eb48f45 100644
      // mode 7
      PpuPixelPrioBufs *layerbuf = PpuBeginBackgroundOverlay(ppu, y, sub, 0);
      PpuDrawBackground_mode7(ppu, layerbuf, y, sub, 0x5000);
-@@ -2348,6 +2736,14 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
+@@ -2348,6 +2746,14 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
      memset(dst, 0, n);
      return;
    }
@@ -4540,7 +4550,7 @@ index 25dcfe0..eb48f45 100644
  
    // Default background is backdrop
    ClearBackdrop(ppu, &ppu->bgBuffers[0]);
-@@ -2420,11 +2816,51 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
+@@ -2420,11 +2826,51 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
  
    uint32 *dst = (uint32*)&ppu->renderBuffer[(y - 1) * ppu->renderPitch], *dst_org = dst;
  
@@ -4579,7 +4589,7 @@ index 25dcfe0..eb48f45 100644
 +  if (ppu->cgramRgbDirty) {
 +    const uint8 *bmult = ppu->brightnessMult;
 +    for (int ci = 0; ci < 256; ++ci) {
-+      uint32 col = ppu->cgram[ci];
++      uint32 col = PpuEffectiveCgram(ppu, (uint8_t)ci);
 +      ppu->cgramRgb[ci] =
 +          ((uint32)bmult[col & 0x1f] << 16) |
 +          ((uint32)bmult[(col >> 5) & 0x1f] << 8) |
@@ -4593,7 +4603,7 @@ index 25dcfe0..eb48f45 100644
    uint32 windex = 0;
    do {
      uint32 left = cwin.edges[windex] + kPpuExtraLeftRight, right = cwin.edges[windex + 1] + kPpuExtraLeftRight;
-@@ -2432,73 +2868,142 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
+@@ -2432,73 +2878,142 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
      uint32 clip_color_mask = (cw_clip_math & 1) ? 0x1f : 0;
      uint32 math_enabled_cur = PPU_mathEnabled(ppu) & ((cw_clip_math & 0x100) ? -1 : 0);
      uint32 fixed_color = ppu->fixedColor;
@@ -4695,7 +4705,7 @@ index 25dcfe0..eb48f45 100644
 +            }
 +            continue;
 +          }
-+          uint32 color = fast_cgram ? ppu->cgram[pixel & 0xff] : PpuPixelColor(ppu,pixel,i), color2;
++          uint32 color = fast_cgram ? PpuEffectiveCgram(ppu, (uint8_t)(pixel & 0xff)) : PpuPixelColor(ppu,pixel,i), color2;
            uint32 r = color & clip_color_mask;
            uint32 g = (color >> 5) & clip_color_mask;
            uint32 b = (color >> 10) & clip_color_mask;
@@ -4721,7 +4731,7 @@ index 25dcfe0..eb48f45 100644
 -            }
 +          if (math_enabled_cur & 0x100) {  // addSubscreen ?
 +            if ((bg1[i] & 0xff) != 0)
-+              color2 = fast_cgram ? ppu->cgram[bg1[i] & 0xff] : PpuPixelColor(ppu,bg1[i],i), color_map = half_color_map;
++              color2 = fast_cgram ? PpuEffectiveCgram(ppu, (uint8_t)(bg1[i] & 0xff)) : PpuPixelColor(ppu,bg1[i],i), color_map = half_color_map;
 +            else  // Don't halve if PPU_addSubscreen(ppu) && backdrop
 +              color2 = fixed_color;
 +          } else {
@@ -4786,7 +4796,7 @@ index 25dcfe0..eb48f45 100644
      }
    } while (cw_clip_math >>= 1, ++windex < cwin.nr);
  
-@@ -2665,6 +3170,9 @@ static bool PpuWidescreenHudOamSlot(Ppu *ppu, uint8_t index, uint8_t y) {
+@@ -2665,6 +3180,9 @@ static bool PpuWidescreenHudOamSlot(Ppu *ppu, uint8_t index, uint8_t y) {
  
  static int PpuAdjustWidescreenHudOamX(Ppu *ppu, uint8_t index, uint8_t y,
                                        int x) {
@@ -4796,7 +4806,86 @@ index 25dcfe0..eb48f45 100644
    const bool full_budget = (ppu->wsHudSplitHeight & 0x80) != 0;
    const int left_extra =
        full_budget ? ppu->extraLeftRight : ppu->extraLeftCur;
-@@ -3300,6 +3808,11 @@ static void raster_replay(Ppu *ppu, uint16_t reg, uint8_t val) {
+@@ -2979,10 +3497,77 @@ static bool ppu_evaluateSprites(Ppu* ppu, int line) {
+            !(ppu->renderFlags & kPpuRenderFlags_NoSpriteLimits))
+       break;
+   }
++  bool m7_horizon_ext = false;
++  if (ppu->wsMode7HorizonExtend && (ppu->extraLeftCur > 0 || ppu->extraRightCur > 0)) {
++    /* Extend the 4 rows of 16x16 Mode 7 horizon fog sprites (OAM 56..119)
++     * into the 16:9 side margins [-extraLeftCur..0) and [256..256+extraRightCur).
++     * Walk rows 3 down to 0 so earlier OAM rows retain hardware priority. */
++    const int min_x = -(int)ppu->extraLeftCur;
++    const int max_x = 256 + (int)ppu->extraRightCur;
++    const bool in_mode7 = (PPU_mode(ppu) == 7);
++    for (int r = 3; r >= 0; --r) {
++      for (int side = 0; side < 2; ++side) {
++        const int src_slot = 56 + r * 16 + (side ? 15 : 0);
++        const int nbr_slot = 56 + r * 16 + (side ? 14 : 1);
++        const int src_idx = src_slot * 2;
++        const int base_y = (int)(ppu->oam[src_idx] >> 8);
++        const int nbr_y = (int)(ppu->oam[nbr_slot * 2] >> 8);
++        int slope = base_y - nbr_y;
++        if (slope < 0) slope = 0;
++        if (slope > 4) slope = 4;
++        const int oam1 = ppu->oam[src_idx + 1];
++        const int objAdr = (oam1 & 0x100) ? PPU_objTileAdr2(ppu) : PPU_objTileAdr1(ppu);
++        const int paletteBase = 0x80 + 16 * ((oam1 & 0xe00) >> 9);
++        const int prio = SPRITE_PRIO_TO_PRIO((oam1 & 0x3000) >> 12, (oam1 & 0x800) == 0);
++        const PpuZbufType z = (PpuZbufType)(paletteBase + (prio << 8));
++        const int cols_needed = ((side ? (int)ppu->extraRightCur : (int)ppu->extraLeftCur) + 15) / 16;
++        for (int k = 1; k <= cols_needed; ++k) {
++          const int sx = side ? (240 + 16 * k) : (-16 * k);
++          const int sy = base_y + k * slope;
++          if (r == 0 && in_mode7 && line < sy) {
++            /* Banked horizon dropped below the Mode 2 -> Mode 7 split line in
++             * this outer 16:9 column: cap the Mode 7 ground above Row 0 with
++             * Row 0's solid sky-blue color (OBJ palette 3, index 15). */
++            const PpuZbufType sky_px = (PpuZbufType)(z + 15);
++            for (int px = 0; px < 16; ++px) {
++              const int screen_x = sx + px;
++              if (screen_x < min_x || screen_x >= max_x) continue;
++              if (screen_x >= 0 && screen_x < 256) continue;
++              ppu->objBuffer.data[screen_x + kPpuExtraLeftRight] = sky_px;
++              m7_horizon_ext = true;
++            }
++            continue;
++          }
++          int row = line - sy;
++          if (row < 0 || row >= 16) continue;
++          if (oam1 & 0x8000) row = 15 - row;
++          for (int col = 0; col < 16; col += 8) {
++            const int usedCol = (oam1 & 0x4000) ? (15 - col) : col;
++            const int usedTile = ((((oam1 & 0xff) >> 4) + (row >> 3)) << 4) |
++                                 (((oam1 & 0xf) + (usedCol >> 3)) & 0xf);
++            const uint16 *addr = &PpuRenderVram(ppu)[(objAdr + usedTile * 16 + (row & 0x7)) & 0x7fff];
++            const uint32 plane = addr[0] | (addr[8] << 16);
++            for (int px = 0; px < 8; ++px) {
++              const int screen_x = sx + col + px;
++              if (screen_x < min_x || screen_x >= max_x) continue;
++              if (screen_x >= 0 && screen_x < 256) continue; /* never touch 4:3 interior */
++              const int shift = (oam1 & 0x4000) ? px : (7 - px);
++              const uint32 bits = plane >> shift;
++              const int pixel = ((bits >> 0) & 1) | ((bits >> 7) & 2) |
++                                ((bits >> 14) & 4) | ((bits >> 21) & 8);
++              if (pixel == 0) continue;
++              ppu->objBuffer.data[screen_x + kPpuExtraLeftRight] = (PpuZbufType)(z + pixel);
++              m7_horizon_ext = true;
++            }
++          }
++        }
++      }
++    }
++  }
+   bool extra=ppu->extraObjectCount && PpuComposeExtraObjects(
+       ppu->extraObjects,ppu->extraObjectCount,line,-kPpuExtraLeftRight,
+       kPpuBufWidth,first_slot,ppu->objBuffer.data,ppu->objectColors,ppu->objectOrder);
+-  return tilesFound != 0 || extra;
++  return tilesFound != 0 || extra || m7_horizon_ext;
+ }
+ 
+ static uint16_t ppu_getVramRemap(Ppu* ppu) {
+@@ -3300,6 +3885,11 @@ static void raster_replay(Ppu *ppu, uint16_t reg, uint8_t val) {
    g_ppu_wlog_src = saved_src;
  }
  
@@ -4808,7 +4897,7 @@ index 25dcfe0..eb48f45 100644
  void ppu_rasterApplyLine(Ppu *ppu, int line) {
    const PpuRasterField *f = s_raster_render;
    uint16_t limit;
-@@ -3309,10 +3822,31 @@ void ppu_rasterApplyLine(Ppu *ppu, int line) {
+@@ -3309,10 +3899,31 @@ void ppu_rasterApplyLine(Ppu *ppu, int line) {
     * A write at line L lands mid-line on hardware; whole-line granularity
     * applies it from the line the host names on. Replaying through ppu_write
     * keeps the write-twice latch semantics: the latches were restored to the
@@ -4841,7 +4930,7 @@ index 25dcfe0..eb48f45 100644
      if (reg == 0x420C) {
        /* Not ours to apply — HDMA lives in the DMA unit and enabling a channel
         * mid-frame also has to (re)start its table. Hand it to the host, which
-@@ -3574,6 +4108,7 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
+@@ -3574,6 +4185,7 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
          ppu->cgramBuffer = val;
        } else {
          ppu->cgram[ppu->cgramPointer++] = (val << 8) | ppu->cgramBuffer;
@@ -4850,10 +4939,10 @@ index 25dcfe0..eb48f45 100644
        ppu->cgramSecondWrite = !ppu->cgramSecondWrite;
        break;
 diff --git a/runner/src/snes/ppu.h b/runner/src/snes/ppu.h
-index 9263633..2585703 100644
+index 9263633..bf42103 100644
 --- a/runner/src/snes/ppu.h
 +++ b/runner/src/snes/ppu.h
-@@ -350,11 +350,17 @@ struct Ppu {
+@@ -350,11 +350,19 @@ struct Ppu {
    uint8_t *overlayRenderBuffer[kPpuOverlaySource_Count];
    uint8_t brightnessMult[32 + 31];
    uint8_t brightnessMultHalf[32 * 2];
@@ -4868,10 +4957,51 @@ index 9263633..2585703 100644
 +  uint8_t wsBg3BandY0, wsBg3BandY1;
 +  uint8_t wsOamShiftSlot, wsOamShiftActive;
 +  int16_t wsBg3BandShift;
++  uint8_t wsMode7HorizonExtend;
++  uint8_t wsMode7SoftHorizon;
  
    /* Host-only: bumped on every VRAM store (the $2118/$2119 ports, the 16-bit
     * fast path, and a save-state load). A frame-model host that snapshots the
-@@ -654,6 +660,11 @@ void ppu_wlog_position(uint32_t *frame, int16_t *line);
+@@ -388,11 +396,37 @@ void PpuSetExtraObjects(Ppu *ppu, const PpuExtraObject *objects, size_t count);
+ bool PpuComposeExtraObjects(const PpuExtraObject *objects, size_t count,
+     int y, int x0, size_t width, unsigned first_slot,
+     uint16_t *depth, uint16_t *colors, uint64_t *order);
++static inline uint16_t PpuEffectiveCgram(const Ppu *ppu, uint8_t idx) {
++  uint16_t c = ppu->cgram[idx];
++  if (!ppu->wsMode7SoftHorizon || idx < 178 || idx > 207)
++    return c;
++  uint32_t r = c & 0x1fu;
++  uint32_t g = (c >> 5) & 0x1fu;
++  uint32_t b = (c >> 10) & 0x1fu;
++  if (idx <= 191) {
++    /* OBJ palette 3 (indices 2..15): upper opaque horizon sky strip.
++     * Pull peak clipped white (29,30,29) gently toward sky-blue (17,20,31). */
++    r = (r * 3u + 17u * 2u) / 5u;
++    g = (g * 3u + 20u * 2u) / 5u;
++    b = (b * 4u + 31u) / 5u;
++    return (uint16_t)(r | (g << 5) | (b << 10));
++  }
++  if (idx >= 194 && r == g && g == b) {
++    /* OBJ palette 4 (indices 2..15): pure greyscale additive fog over Mode 7
++     * terrain (skipping index 1 yellow fire-pit marker). Attenuate glare so
++     * distant terrain remains readable while keeping a soft cool haze. */
++    r = (r * 4u) / 10u;
++    g = (g * 4u) / 10u;
++    b = (b * 5u) / 10u;
++    return (uint16_t)(r | (g << 5) | (b << 10));
++  }
++  return c;
++}
+ static inline uint16_t PpuPixelColor(const Ppu *ppu, uint16_t pixel, size_t x) {
+   unsigned layer=(pixel>>8)&15;
+   if (ppu->extraObjectCount && (layer==4 || layer==6) &&
+       (ppu->objectColors[x]&0x8000)) return ppu->objectColors[x]&0x7fff;
+-  return ppu->cgram[pixel&255];
++  return PpuEffectiveCgram(ppu, (uint8_t)(pixel & 255));
+ }
+ 
+ // Host-only debug render filter (SNESRECOMP_LAYER_MASK env; ppu.c). Guest
+@@ -654,6 +688,11 @@ void ppu_wlog_position(uint32_t *frame, int16_t *line);
  
  void ppu_saveload(Ppu *ppu, SaveLoadInfo *sli);
  void PpuBeginDrawing(Ppu *ppu, uint8_t *pixels, size_t pitch, uint32_t render_flags);
@@ -4883,7 +5013,7 @@ index 9263633..2585703 100644
  void PpuResetWidescreenOamHistory(Ppu *ppu);
  
  /* Rollback seam for PPU state that lives WITHIN a frame.
-@@ -747,6 +758,19 @@ void PpuSetExtraSpaceCentered(Ppu *ppu, uint16_t budget);
+@@ -747,6 +786,26 @@ void PpuSetExtraSpaceCentered(Ppu *ppu, uint16_t budget);
  // versus PpuSetExtraSpace's fixed symmetric border (SMW).
  void PpuSetExtraSideSpace(Ppu *ppu, int left, int right, int bottom);
  
@@ -4899,6 +5029,13 @@ index 9263633..2585703 100644
 +// bottom HP bar dead-center when extraLeftCur != extraRightCur).
 +void PpuSetWsBg3BandShift(Ppu *ppu, uint8_t y0, uint8_t y1, int16_t shift,
 +                          int oam_slot);
++
++// Host-only Mode 7 flight horizon helpers (Secret of Evermore):
++// - extend_margins: tile the 4 curved horizon OAM rows (slots 56..119) into
++//   the left/right 16:9 side margins so the curved horizon spans edge-to-edge.
++// - soft_glare: attenuate the blinding additive white fog on OBJ palettes 3/4
++//   without modifying guest CGRAM or yellow fire-pit markers.
++void PpuSetWsMode7Horizon(Ppu *ppu, bool extend_margins, bool soft_glare);
 +
  // Widescreen HUD split (opt-in, configured by the game frontend): for
  // scanlines < height, BG3 (layer 2) is drawn as three chunks — source

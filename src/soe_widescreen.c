@@ -12,11 +12,12 @@
 #include "widescreen.h"
 
 SoeWidescreenConfig g_soe_widescreen = {
-    .enabled         = true,
-    .aspect          = SOE_ASPECT_16_9,
-    .extra_width     = 64,     /* 64 per side: 256 + 128 = 384x224 (16:9 on SNES) */
-    .prestream_tiles = true,
-    .hud_anchored    = true,
+    .enabled            = true,
+    .aspect             = SOE_ASPECT_16_9,
+    .extra_width        = 64,     /* 64 per side: 256 + 128 = 384x224 (16:9 on SNES) */
+    .prestream_tiles    = true,
+    .hud_anchored       = true,
+    .soft_mode7_horizon = true,
 };
 
 void SoeWidescreen_Init(void) {
@@ -40,6 +41,10 @@ void SoeWidescreen_SetPrestreamTiles(bool enabled) {
 
 void SoeWidescreen_SetHudAnchored(bool enabled) {
     g_soe_widescreen.hud_anchored = enabled;
+}
+
+void SoeWidescreen_SetSoftMode7Horizon(bool enabled) {
+    g_soe_widescreen.soft_mode7_horizon = enabled;
 }
 
 void SoeWidescreen_PrepareFrame(int dw, int dh, int *w, int *h) {
@@ -719,26 +724,83 @@ void SoeWidescreen_InstallOamHooks(void) {
     interp_bridge_add_pre_opcode_hook(0x8C8666u, SoeWidescreen_EnemyCullHook);
 }
 
+/* Detect active Mode 7 overworld flight (Windwalker top-down & 3D horizon,
+ * Rocket, Shuttle, Podunk). Both top-down and 3D-horizon flight end the field
+ * at V=225 in Mode 7 (bgmode & 7 == 7) with infinite wrapping (m7sel == 0). */
+static bool SoeWidescreen_IsMode7Flight(const Ppu *ppu) {
+    if (!ppu) return false;
+    if ((ppu->bgmode & 7u) != 7u) return false;
+    if ((ppu->inidisp & 0x80u) != 0 || (ppu->inidisp & 0x0Fu) == 0) return false;
+    if (ppu->m7sel != 0) return false;
+    return true;
+}
+
+/* Verify that OAM slots 56..119 hold the 4x16 curved Mode 7 horizon fog
+ * sprite rows (rows 0-1 palette 3 opaque sky fade, rows 2-3 palette 4
+ * additive terrain haze, X=0..240 in 16px steps, 16x16 size). */
+static bool SoeWidescreen_HasMode7HorizonOam(const Ppu *ppu) {
+    if (!ppu) return false;
+    for (int r = 0; r < 4; ++r) {
+        const uint8_t expect_pal = (r < 2) ? 3u : 4u;
+        for (int side = 0; side < 2; ++side) {
+            const int slot = 56 + r * 16 + (side ? 15 : 0);
+            const uint8_t hi = ppu->highOam[slot >> 2];
+            const uint8_t shift = (uint8_t)((slot & 3) * 2);
+            if (((hi >> shift) & 1u) != 0u) return false;       /* high X must be 0 */
+            if (((hi >> (shift + 1)) & 1u) == 0u) return false; /* must be 16x16 */
+            const uint16_t xy = ppu->oam[(size_t)slot * 2u];
+            const uint8_t x = (uint8_t)(xy & 0xFFu);
+            const uint8_t y = (uint8_t)(xy >> 8);
+            if (x != (side ? 240u : 0u)) return false;
+            if (y >= 200u) return false;
+            const uint16_t ta = ppu->oam[(size_t)slot * 2u + 1u];
+            const uint8_t pal = (uint8_t)((ta >> 9) & 7u);
+            if (pal != expect_pal) return false;
+        }
+    }
+    return true;
+}
+
 void SoeWidescreen_ApplyPpu(Ppu *ppu, Snes *snes) {
     if (!ppu) return;
 
-    /* Always reset OAM HUD shift slots and strict right-margin hints before
-     * computing this frame's policy. Do NOT clear s_ws_oam_ctx.active here:
-     * on busy frames the beam can reach V=225 mid-$80:9040, and wiping the
-     * active shift context would strand the in-progress sprite at X=128. */
+    /* Always reset OAM HUD shift slots, Mode 7 horizon overrides, and strict
+     * right-margin hints before computing this frame's policy. Do NOT clear
+     * s_ws_oam_ctx.active here: on busy frames the beam can reach V=225
+     * mid-$80:9040, and wiping the active shift context would strand the
+     * in-progress sprite at X=128. */
     PpuSetWsHudOamBand(ppu, 0, 0, 0);
     PpuSetWsHudOamShiftRange(ppu, 0, 0);
     PpuSetWsHudOamShiftRange2(ppu, 0, 0);
     PpuSetWsBg3BandShift(ppu, 0, 0, 0, -1);
     PpuWsSetOamRightHints(ppu, NULL);
+    PpuSetWsMode7Horizon(ppu, false, false);
+
+    const bool is_mode7_flight = SoeWidescreen_IsMode7Flight(ppu);
+    const bool has_m7_horizon = is_mode7_flight && SoeWidescreen_HasMode7HorizonOam(ppu);
 
     if (!g_soe_widescreen.enabled || g_soe_widescreen.aspect != SOE_ASPECT_16_9) {
         memset(s_ws_prev_slot_mask, 0, sizeof(s_ws_prev_slot_mask));
         PpuSetExtraSpace(ppu, 0);
+        if (has_m7_horizon && g_soe_widescreen.soft_mode7_horizon) {
+            PpuSetWsMode7Horizon(ppu, false, true);
+        }
         return;
     }
 
     uint16_t extra = (uint16_t)g_soe_widescreen.extra_width;
+
+    if (is_mode7_flight) {
+        static const uint8_t kZeroRightHints[16] = { 0 };
+        memset(s_ws_prev_slot_mask, 0, sizeof(s_ws_prev_slot_mask));
+        PpuSetExtraSpaceCentered(ppu, extra);
+        PpuSetExtraSideSpaceCentered(ppu, extra, extra, 0);
+        PpuWsSetOamRightHints(ppu, kZeroRightHints);
+        PpuSetWsMode7Horizon(ppu, has_m7_horizon,
+                             has_m7_horizon && g_soe_widescreen.soft_mode7_horizon);
+        return;
+    }
+
     int left = 0, right = 0;
     uint16_t map_w = 0, room_left = 0, room_right = 0, cam_x = 0, cam_y = 0;
 

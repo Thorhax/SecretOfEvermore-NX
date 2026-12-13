@@ -295,6 +295,7 @@ enum DispIdx {
     kDispWidescreen = 0,
     kDispPrestream,
     kDispHudAnchor,
+    kDispSoftMode7Horizon,
     kDispAspect,
     kDispIntegerScale,
     kDispScanlines,
@@ -690,6 +691,9 @@ void Activate(int dir /* -1 left, +1 right, 0 A/Enter/Tap */) {
                 case kDispHudAnchor:
                     SoeWidescreen_SetHudAnchored(!g_soe_widescreen.hud_anchored);
                     break;
+                case kDispSoftMode7Horizon:
+                    SoeWidescreen_SetSoftMode7Horizon(!g_soe_widescreen.soft_mode7_horizon);
+                    break;
                 case kDispAspect:
                     StepAspectChoice(dir < 0 ? -1 : 1);
                     break;
@@ -1070,6 +1074,9 @@ void DrawDisplayPage(float row) {
     RowSetting("16:9 Corner-Anchored HUD",
                std::string("<  ") + (g_soe_widescreen.hud_anchored ? "Enabled" : "Disabled") + "  >",
                kDispHudAnchor, row);
+    RowSetting("Mode 7 Soft Horizon",
+               std::string("<  ") + (g_soe_widescreen.soft_mode7_horizon ? "Enabled" : "Disabled") + "  >",
+               kDispSoftMode7Horizon, row);
     RowSetting("Aspect Ratio",
                std::string("<  ") + AspectLabel(GetAspectChoice()) + "  >",
                kDispAspect, row);

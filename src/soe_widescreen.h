@@ -20,8 +20,9 @@ typedef struct SoeWidescreenConfig {
     bool enabled;
     SoeAspectMode aspect;
     int extra_width;       /* Margin per side (e.g. 64 for 384x224 16:9) */
-    bool prestream_tiles;  /* Pre-stream off-screen 16:9 BG1/BG2 columns from $7F */
-    bool hud_anchored;     /* Anchor Boy/Dog bottom HUD bars & portraits to 16:9 corners */
+    bool prestream_tiles;    /* Pre-stream off-screen 16:9 BG1/BG2 columns from $7F */
+    bool hud_anchored;       /* Anchor Boy/Dog bottom HUD bars & portraits to 16:9 corners */
+    bool soft_mode7_horizon; /* Attenuate bright additive Mode 7 horizon glare */
 } SoeWidescreenConfig;
 
 extern SoeWidescreenConfig g_soe_widescreen;
@@ -34,6 +35,7 @@ void SoeWidescreen_SetEnabled(bool enabled);
 void SoeWidescreen_SetAspect(SoeAspectMode aspect);
 void SoeWidescreen_SetPrestreamTiles(bool enabled);
 void SoeWidescreen_SetHudAnchored(bool enabled);
+void SoeWidescreen_SetSoftMode7Horizon(bool enabled);
 void SoeWidescreen_PrepareFrame(int dw, int dh, int *w, int *h);
 void SoeWidescreen_ApplyPpu(struct Ppu *ppu, struct Snes *snes);
 
