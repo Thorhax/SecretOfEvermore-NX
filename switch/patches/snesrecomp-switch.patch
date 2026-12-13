@@ -3980,7 +3980,7 @@ index c1e48eb..cfce207 100644
          }
  
 diff --git a/runner/src/snes/ppu.c b/runner/src/snes/ppu.c
-index 25dcfe0..b8ab548 100644
+index 25dcfe0..eb48f45 100644
 --- a/runner/src/snes/ppu.c
 +++ b/runner/src/snes/ppu.c
 @@ -104,6 +104,7 @@ void ppu_reset(Ppu* ppu) {
@@ -4796,7 +4796,52 @@ index 25dcfe0..b8ab548 100644
    const bool full_budget = (ppu->wsHudSplitHeight & 0x80) != 0;
    const int left_extra =
        full_budget ? ppu->extraLeftRight : ppu->extraLeftCur;
-@@ -3574,6 +4082,7 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
+@@ -3300,6 +3808,11 @@ static void raster_replay(Ppu *ppu, uint16_t reg, uint8_t val) {
+   g_ppu_wlog_src = saved_src;
+ }
+ 
++static int raster_reg_is_write_twice(uint16_t reg) {
++  return (reg >= 0x210Du && reg <= 0x2114u) ||
++         (reg >= 0x211Bu && reg <= 0x2120u);
++}
++
+ void ppu_rasterApplyLine(Ppu *ppu, int line) {
+   const PpuRasterField *f = s_raster_render;
+   uint16_t limit;
+@@ -3309,10 +3822,31 @@ void ppu_rasterApplyLine(Ppu *ppu, int line) {
+    * A write at line L lands mid-line on hardware; whole-line granularity
+    * applies it from the line the host names on. Replaying through ppu_write
+    * keeps the write-twice latch semantics: the latches were restored to the
+-   * field's start, and handlers write the two bytes in pairs. */
++   * field's start, and handlers write the two bytes in pairs.
++   *
++   * Keep write-twice register pairs ($210D-$2114, $211B-$2120) atomic when a
++   * mid-frame IRQ straddles the H=340->0 scanline boundary: on real hardware
++   * HDMA only fires at H~278 so the two consecutive CPU writes are never
++   * separated by HDMA, whereas splitting them across two lines lets the host
++   * render loop run dma_doHdma() in between and clobber the shared
++   * m7prev/scrollPrev latch (e.g. Mode 7 horizon split writing $210E while
++   * HDMA updates $211B-$211E). Defer the orphan first byte to the next line
++   * so both bytes replay together intact. */
+   while (s_raster_next < f->count && f->e[s_raster_next].key <= limit) {
+     const uint16_t reg = f->e[s_raster_next].reg;
+     const uint8_t val = f->e[s_raster_next].val;
++    if (f->e[s_raster_next].key == limit &&
++        raster_reg_is_write_twice(reg) &&
++        s_raster_next + 1 < f->count &&
++        f->e[s_raster_next + 1].key == (uint16_t)(limit + 1u) &&
++        f->e[s_raster_next + 1].reg == reg) {
++      int run = 1;
++      for (int k = s_raster_next - 1;
++           k >= 0 && f->e[k].reg == reg && f->e[k].key == limit; --k)
++        ++run;
++      if (run & 1)
++        break;
++    }
+     if (reg == 0x420C) {
+       /* Not ours to apply — HDMA lives in the DMA unit and enabling a channel
+        * mid-frame also has to (re)start its table. Hand it to the host, which
+@@ -3574,6 +4108,7 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
          ppu->cgramBuffer = val;
        } else {
          ppu->cgram[ppu->cgramPointer++] = (val << 8) | ppu->cgramBuffer;
