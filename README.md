@@ -11,9 +11,9 @@ A native desktop and Nintendo Switch recompilation of **Secret of Evermore** (US
 > this project, in the repository, or in any release package. The recompiled C is generated locally
 > from your own legally dumped ROM and is never committed.
 
-## Status (`v1.1.1`)
+## Status (`v1.1.2`)
 
-**Hardware-verified desktop & Nintendo Switch port** — locked `60.0 fps` on **stock un-overclocked `1020 MHz` Nintendo Switch clocks**, native `1920×1080` docked / `1280×720` handheld dynamic switching with independent display profiles, full `16:9` widescreen across scrolling Mode 1 maps and **Mode 7 Windwalker flying** (with optional **Mode 7 Soft Horizon**), boss-arena BG1 protection and full-margin sprite extension, **2-Player Co-op (Player 2 controls the Dog)**, Auto-Sprint, Faster Weapon Charge, Quick-Cast Alchemy shortcuts, Compact Alchemy & Sniff-Spot HUD Widget, HD Rumble, touchscreen Quick Menu UI with large handheld-readable text, Auto-Save Slot on Exit + Slot Management, Audio & DSP controls, 11 live cheats, HOME/Sleep SRAM safety, and bit-exact AOT vs. Pure LLE verification.
+**Hardware-verified desktop & Nintendo Switch port** — locked `60.0 fps` on **stock un-overclocked `1020 MHz` Nintendo Switch clocks**, native `1920×1080` docked / `1280×720` handheld dynamic switching with independent display profiles, full `16:9` widescreen across scrolling Mode 1 maps and **Mode 7 Windwalker flying** (with optional **Mode 7 Soft Horizon**), boss-arena BG1 protection and full-margin sprite extension, **2-Player Co-op (Player 2 controls the Dog)**, Auto-Sprint, Faster Weapon Charge, Quick-Cast Alchemy shortcuts, Compact Alchemy & Sniff-Spot HUD Widget, HD Rumble, touchscreen Quick Menu UI with large handheld-readable text, Auto-Save Slot on Exit + Slot Management, Audio & DSP controls, 13 live cheats, HOME/Sleep SRAM safety, and bit-exact AOT vs. Pure LLE verification.
 
 ### Features
 - **Gameplay & Secret of Evermore Quality of Life (`src/soe_qol.{h,c}`)**:
@@ -43,8 +43,10 @@ A native desktop and Nintendo Switch recompilation of **Secret of Evermore** (US
   - **Display Options** (with live `[Handheld Profile]` / `[Docked Profile]` indicator on Switch): 16:9 Widescreen, Tile Pre-Streaming, Corner-Anchored HUD, **Mode 7 Soft Horizon**, Aspect Ratio (`4:3` / `8:7` / `1:1` / `Stretch`), **Integer Scaling**, **Scanlines** (`Off` / `Light` / `Medium` / `Strong`), Image Filtering (`Sharp` / `Smooth`), **Show FPS**, **Menu Text Size** (`Large` / `Normal`), and **Alchemy & Sniff HUD Widget**
   - **Audio & DSP**: **Master Volume** (`0–100%`), **DSP Interpolation** (`SNES Gaussian` / `Linear` / `Cubic`), and **Stereo Width** (`Mono` / `Narrow` / `Normal` / `Wide`)
   - **Gameplay & Controls**: **2-Player Co-op (`P2 = Dog`)**, **HD Rumble**, **Auto-Sprint**, **Faster Weapon Charge**, **Quick-Cast 1 (`L+X`) & Quick-Cast 2 (`L+Y`)**, **Fast-Forward** toggle & hold (`ZR` / `Tab`, `2x` / `3x` / `Max`), and **Boy/Dog Swap Shortcut** (`ZL` / `L3` / `R3`)
-  - **Cheats & Enhancements** (11 live WRAM toggles, all off by default):
+  - **Cheats & Enhancements** (13 live WRAM toggles, all off by default):
     - **Infinite Stamina (Attack & Sprint)** (Boy & Dog gauges stay at 100%)
+    - **Fast Weapon Charge & Stamina** (rapid `0% → 100%` stamina replenishment + ~9× faster smooth weapon power charging when holding Attack, for both Boy & Dog)
+    - **Fast Weapon Skill Up (1 Hit)** (keeps all 12 Boy weapons & Dog attack skill XP at `0xFE` so every enemy hit authentically levels up `1 → 2 → 3`)
     - **Full Health (God Mode)** (continuously refills Boy & Dog HP to current max)
     - **Fast Alchemy Leveling** (levels equipped formulas rapidly on cast)
     - **Learn All Alchemy Spells** (unlocks all 35 Alchemy formulas)

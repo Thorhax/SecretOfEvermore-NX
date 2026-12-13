@@ -12,6 +12,8 @@ struct Snes;
 
 typedef struct SoeCheatsConfig {
     bool instant_charge;       /* 100% attack & sprint stamina gauge */
+    bool fast_weapon_charge;   /* Very fast weapon charging + fast stamina replenishment */
+    bool fast_weapon_skill;    /* Keep weapon & dog attack skill XP at 0xFE (level up every hit) */
     bool god_mode;             /* Maintain full Boy & Dog HP */
     bool fast_alchemy;         /* Keep alchemy formula exp at 99 (level up every cast) */
     bool max_ingredients;      /* 99 of all 22 Alchemy ingredients */
@@ -30,6 +32,8 @@ void SoeCheats_Init(void);
 void SoeCheats_OnReset(void);
 void SoeCheats_ApplyFrame(struct Snes *snes);
 void SoeCheats_SetInstantCharge(bool enable);
+void SoeCheats_SetFastWeaponCharge(bool enable);
+void SoeCheats_SetFastWeaponSkill(bool enable);
 void SoeCheats_SetGodMode(bool enable);
 void SoeCheats_SetFastAlchemy(bool enable);
 void SoeCheats_SetMaxIngredients(bool enable);

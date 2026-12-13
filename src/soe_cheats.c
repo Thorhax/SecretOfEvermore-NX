@@ -6,6 +6,8 @@
 
 SoeCheatsConfig g_soe_cheats = {
     .instant_charge     = false,
+    .fast_weapon_charge = false,
+    .fast_weapon_skill  = false,
     .god_mode           = false,
     .fast_alchemy       = false,
     .max_ingredients    = false,
@@ -71,6 +73,8 @@ void SoeCheats_OnReset(void) {
 }
 
 void SoeCheats_SetInstantCharge(bool enable) { g_soe_cheats.instant_charge = enable; }
+void SoeCheats_SetFastWeaponCharge(bool enable) { g_soe_cheats.fast_weapon_charge = enable; }
+void SoeCheats_SetFastWeaponSkill(bool enable) { g_soe_cheats.fast_weapon_skill = enable; }
 void SoeCheats_SetGodMode(bool enable) { g_soe_cheats.god_mode = enable; }
 void SoeCheats_SetFastAlchemy(bool enable) { g_soe_cheats.fast_alchemy = enable; }
 void SoeCheats_SetMaxIngredients(bool enable) { g_soe_cheats.max_ingredients = enable; }
@@ -102,6 +106,85 @@ void SoeCheats_ApplyFrame(Snes *snes) {
         }
         if (rd_u16(ram, 0x4F65) < 0x0400) {
             wr_u16(ram, 0x4F65, 0x0400);
+        }
+    }
+
+    /* 1b. Fast Weapon Charge & Stamina Replenishment
+     * Verified from $8F:CC4C..CC74 (stamina refill), $8F:CD91..CDBC (Boy charge),
+     * $8F:CECC..CEEF (Dog charge), and $90:82A8..82D5 (sprint flag $0016 & $0008):
+     *   - Fast Stamina Replenishment (0x0000..0x03FF): when alive and the game's
+     *     own regen lock bits ($0016 & $0018: sprinting/action-locked) are clear,
+     *     boosts gauge by +0x0048/frame up to 0x03FF so the game itself crosses
+     *     0x0400 and triggers the authentic 100%-ready ping/flash (~0.18s refill).
+     *   - Fast Weapon Power Charging (0x0400..cap): while holding Attack
+     *     (entity +0x12 bit $0800 set, and Attack held for P1), boosts charge
+     *     by +0x0048/frame (~9x normal speed, ~0.21s per charge tier) up to cap
+     *     ($0A52 Boy / $0A9C Dog) so holding Attack behaves authentically and
+     *     smoothly sweeps through Level 2 -> Level 3 just much faster. */
+    if (g_soe_cheats.fast_weapon_charge &&
+        rd_u16(ram, 0x0B4B) == 0 && rd_u16(ram, 0x143A) == 0) {
+        const uint16_t active = rd_u16(ram, 0x0F42);
+        const uint16_t atk    = rd_u16(ram, 0x0B25);
+        const uint16_t joy1   = rd_u16(ram, 0x0EC6);
+        const bool p1_atk_held = (atk != 0 && (joy1 & atk) != 0);
+
+        /* Boy ($4E89): HP=$4EB3, +0x12=$4E9B, +0x16=$4E9F, gauge=$4EB7, cap=$0A52 */
+        if (rd_u16(ram, 0x4EB3) > 0) {
+            uint16_t cur = rd_u16(ram, 0x4EB7);
+            if (cur < 0x0400u) {
+                if ((rd_u16(ram, 0x4E9F) & 0x0018u) == 0u) {
+                    uint32_t next = (uint32_t)cur + 0x0048u;
+                    wr_u16(ram, 0x4EB7, next > 0x03FFu ? 0x03FFu : (uint16_t)next);
+                }
+            } else if ((rd_u16(ram, 0x4E9B) & 0x0800u) != 0u &&
+                       (active != 0x4E89u || p1_atk_held)) {
+                uint16_t cap = rd_u16(ram, 0x0A52);
+                if (cap > 0x0400u && cap <= 0x1000u && cur < cap) {
+                    uint32_t next = (uint32_t)cur + 0x0048u;
+                    wr_u16(ram, 0x4EB7, next > cap ? cap : (uint16_t)next);
+                }
+            }
+        }
+
+        /* Dog ($4F37): HP=$4F61, +0x12=$4F49, +0x16=$4F4D, gauge=$4F65, cap=$0A9C */
+        if (rd_u16(ram, 0x4F61) > 0) {
+            uint16_t cur = rd_u16(ram, 0x4F65);
+            if (cur < 0x0400u) {
+                if ((rd_u16(ram, 0x4F4D) & 0x0018u) == 0u) {
+                    uint32_t next = (uint32_t)cur + 0x0048u;
+                    wr_u16(ram, 0x4F65, next > 0x03FFu ? 0x03FFu : (uint16_t)next);
+                }
+            } else if ((rd_u16(ram, 0x4F49) & 0x0800u) != 0u &&
+                       (active != 0x4F37u || p1_atk_held)) {
+                uint16_t cap = rd_u16(ram, 0x0A9C);
+                if (cap > 0x0400u && cap <= 0x1000u && cur < cap) {
+                    uint32_t next = (uint32_t)cur + 0x0048u;
+                    wr_u16(ram, 0x4F65, next > cap ? cap : (uint16_t)next);
+                }
+            }
+        }
+    }
+
+    /* 1c. Fast Weapon Skill Up (Boy 12 levelable weapons + Dog Attack Skill)
+     * Verified at $8F:973E..9770 (Boy) and $8F:97C0..97E0 (Dog):
+     *   $7E:0ADD..$7E:0AF5 (13 x u16; indices 1..12 = Bone Crusher..Laser Lance)
+     *   $7E:0B07 (u16) = Dog Attack Skill
+     *   High byte = skill level (1..3, initialized to 0x0100, max 0x0300).
+     *   Low byte  = skill XP (0x00..0xFF; Boy adds +4 at Lv1, +2 at Lv2; Dog +2).
+     * Keeping low byte at 0xFE makes every enemy hit authentically roll over to
+     * the next level, trigger the "<Weapon>/Dog attack is now level N!" banner,
+     * and update max charge caps ($0A52 / $0A9C). */
+    if (g_soe_cheats.fast_weapon_skill) {
+        for (uint32_t i = 0; i < 13u; ++i) {
+            uint32_t addr = 0x0ADDu + i * 2u;
+            uint16_t val  = rd_u16(ram, addr);
+            if (val >= 0x0100u && val < 0x0300u && (val & 0x00FFu) < 0x00FEu) {
+                wr_u16(ram, addr, (uint16_t)((val & 0xFF00u) | 0x00FEu));
+            }
+        }
+        uint16_t dog_skill = rd_u16(ram, 0x0B07u);
+        if (dog_skill >= 0x0100u && dog_skill < 0x0300u && (dog_skill & 0x00FFu) < 0x00FEu) {
+            wr_u16(ram, 0x0B07u, (uint16_t)((dog_skill & 0xFF00u) | 0x00FEu));
         }
     }
 

@@ -5,6 +5,8 @@
 static void soe_mods_reset(void) {
     SoeWidescreen_SetEnabled(false);
     SoeCheats_SetInstantCharge(false);
+    SoeCheats_SetFastWeaponCharge(false);
+    SoeCheats_SetFastWeaponSkill(false);
     SoeCheats_SetGodMode(false);
     SoeCheats_SetFastAlchemy(false);
     SoeCheats_SetMaxIngredients(false);
@@ -19,6 +21,8 @@ static void soe_mods_reset(void) {
 
 static void activate_widescreen(void) { SoeWidescreen_SetEnabled(true); }
 static void activate_instant_charge(void) { SoeCheats_SetInstantCharge(true); }
+static void activate_fast_weapon_charge(void) { SoeCheats_SetFastWeaponCharge(true); }
+static void activate_fast_weapon_skill(void) { SoeCheats_SetFastWeaponSkill(true); }
 static void activate_god_mode(void) { SoeCheats_SetGodMode(true); }
 static void activate_fast_alchemy(void) { SoeCheats_SetFastAlchemy(true); }
 static void activate_alchemy_mastery(void) { SoeCheats_SetMaxIngredients(true); }
@@ -38,6 +42,8 @@ SNES_MOD_CONSTRUCTOR(soe_register_mod_plugins) {
     (void)snes_mod_register_reset_callback(soe_mods_reset);
     (void)snes_mod_register_activation_plugin("soe.widescreen", activate_widescreen);
     (void)snes_mod_register_activation_plugin("soe.instant_charge", activate_instant_charge);
+    (void)snes_mod_register_activation_plugin("soe.fast_weapon_charge", activate_fast_weapon_charge);
+    (void)snes_mod_register_activation_plugin("soe.fast_weapon_skill", activate_fast_weapon_skill);
     (void)snes_mod_register_activation_plugin("soe.god_mode", activate_god_mode);
     (void)snes_mod_register_activation_plugin("soe.fast_alchemy", activate_fast_alchemy);
     (void)snes_mod_register_activation_plugin("soe.alchemy_mastery", activate_alchemy_mastery);

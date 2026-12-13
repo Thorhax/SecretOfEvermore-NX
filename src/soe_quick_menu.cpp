@@ -54,7 +54,7 @@ constexpr uint32_t kChordSaveState = SNES_PAD_SELECT | SNES_PAD_R;     /* Select
 constexpr uint32_t kRepeatDelayMs  = 340;
 constexpr uint32_t kRepeatRateMs   = 90;
 
-constexpr int kCheatCount = 11;
+constexpr int kCheatCount = 13;
 
 const SnesDesktopHostOverlayApi *g_api = nullptr;
 
@@ -348,16 +348,18 @@ int ItemCount() {
 const char *CheatName(int idx) {
     switch (idx) {
         case 0:  return "Infinite Stamina (Attack & Sprint)";
-        case 1:  return "Full Health (God Mode)";
-        case 2:  return "Fast Alchemy Leveling";
-        case 3:  return "Learn All Alchemy Spells";
-        case 4:  return "99 of Every Ingredient";
-        case 5:  return "No Ingredient Usage (Free Casts)";
-        case 6:  return "All Weapons";
-        case 7:  return "All Armor (Vests, Helms, Arms)";
-        case 8:  return "All Dog Collars";
-        case 9:  return "Infinite Currency (999,999)";
-        case 10: return "Quick Level Up (1 XP)";
+        case 1:  return "Fast Weapon Charge & Stamina";
+        case 2:  return "Fast Weapon Skill Up (1 Hit)";
+        case 3:  return "Full Health (God Mode)";
+        case 4:  return "Fast Alchemy Leveling";
+        case 5:  return "Learn All Alchemy Spells";
+        case 6:  return "99 of Every Ingredient";
+        case 7:  return "No Ingredient Usage (Free Casts)";
+        case 8:  return "All Weapons";
+        case 9:  return "All Armor (Vests, Helms, Arms)";
+        case 10: return "All Dog Collars";
+        case 11: return "Infinite Currency (999,999)";
+        case 12: return "Quick Level Up (1 XP)";
         default: return "";
     }
 }
@@ -365,16 +367,18 @@ const char *CheatName(int idx) {
 bool CheatEnabled(int idx) {
     switch (idx) {
         case 0:  return g_soe_cheats.instant_charge;
-        case 1:  return g_soe_cheats.god_mode;
-        case 2:  return g_soe_cheats.fast_alchemy;
-        case 3:  return g_soe_cheats.unlock_all_magic;
-        case 4:  return g_soe_cheats.max_ingredients;
-        case 5:  return g_soe_cheats.no_ingredient_cost;
-        case 6:  return g_soe_cheats.unlock_all_weapons;
-        case 7:  return g_soe_cheats.unlock_all_armor;
-        case 8:  return g_soe_cheats.unlock_all_collars;
-        case 9:  return g_soe_cheats.max_currency;
-        case 10: return g_soe_cheats.quick_level_up;
+        case 1:  return g_soe_cheats.fast_weapon_charge;
+        case 2:  return g_soe_cheats.fast_weapon_skill;
+        case 3:  return g_soe_cheats.god_mode;
+        case 4:  return g_soe_cheats.fast_alchemy;
+        case 5:  return g_soe_cheats.unlock_all_magic;
+        case 6:  return g_soe_cheats.max_ingredients;
+        case 7:  return g_soe_cheats.no_ingredient_cost;
+        case 8:  return g_soe_cheats.unlock_all_weapons;
+        case 9:  return g_soe_cheats.unlock_all_armor;
+        case 10: return g_soe_cheats.unlock_all_collars;
+        case 11: return g_soe_cheats.max_currency;
+        case 12: return g_soe_cheats.quick_level_up;
         default: return false;
     }
 }
@@ -382,16 +386,18 @@ bool CheatEnabled(int idx) {
 void ToggleCheat(int idx) {
     switch (idx) {
         case 0:  SoeCheats_SetInstantCharge(!g_soe_cheats.instant_charge); break;
-        case 1:  SoeCheats_SetGodMode(!g_soe_cheats.god_mode); break;
-        case 2:  SoeCheats_SetFastAlchemy(!g_soe_cheats.fast_alchemy); break;
-        case 3:  SoeCheats_SetUnlockMagic(!g_soe_cheats.unlock_all_magic); break;
-        case 4:  SoeCheats_SetMaxIngredients(!g_soe_cheats.max_ingredients); break;
-        case 5:  SoeCheats_SetNoIngredientCost(!g_soe_cheats.no_ingredient_cost); break;
-        case 6:  SoeCheats_SetUnlockWeapons(!g_soe_cheats.unlock_all_weapons); break;
-        case 7:  SoeCheats_SetUnlockArmor(!g_soe_cheats.unlock_all_armor); break;
-        case 8:  SoeCheats_SetUnlockCollars(!g_soe_cheats.unlock_all_collars); break;
-        case 9:  SoeCheats_SetMaxCurrency(!g_soe_cheats.max_currency); break;
-        case 10: SoeCheats_SetQuickLevelUp(!g_soe_cheats.quick_level_up); break;
+        case 1:  SoeCheats_SetFastWeaponCharge(!g_soe_cheats.fast_weapon_charge); break;
+        case 2:  SoeCheats_SetFastWeaponSkill(!g_soe_cheats.fast_weapon_skill); break;
+        case 3:  SoeCheats_SetGodMode(!g_soe_cheats.god_mode); break;
+        case 4:  SoeCheats_SetFastAlchemy(!g_soe_cheats.fast_alchemy); break;
+        case 5:  SoeCheats_SetUnlockMagic(!g_soe_cheats.unlock_all_magic); break;
+        case 6:  SoeCheats_SetMaxIngredients(!g_soe_cheats.max_ingredients); break;
+        case 7:  SoeCheats_SetNoIngredientCost(!g_soe_cheats.no_ingredient_cost); break;
+        case 8:  SoeCheats_SetUnlockWeapons(!g_soe_cheats.unlock_all_weapons); break;
+        case 9:  SoeCheats_SetUnlockArmor(!g_soe_cheats.unlock_all_armor); break;
+        case 10: SoeCheats_SetUnlockCollars(!g_soe_cheats.unlock_all_collars); break;
+        case 11: SoeCheats_SetMaxCurrency(!g_soe_cheats.max_currency); break;
+        case 12: SoeCheats_SetQuickLevelUp(!g_soe_cheats.quick_level_up); break;
         default: break;
     }
 }

@@ -705,7 +705,9 @@ void SoeQol_BeforeFrame(Snes *snes) {
      *   $0EB8 & 0x0800 = charging flag; $0EC6 & $0B25 = Attack held;
      *   Boy: $4EB7 gauge, $0A52 max cap (Lv1=0x800, Lv2=0xC00, Lv3=0x1000), $0A54 rate.
      *   Dog: $4F65 gauge, $0A9C max cap, $0A9E rate. */
-    if (g_soe_qol.fast_charge > 0 && soe_in_active_gameplay(snes)) {
+    if (g_soe_qol.fast_charge > 0 &&
+        (!g_soe_cheats.fast_weapon_charge || g_soe_qol.fast_charge >= 2) &&
+        soe_in_active_gameplay(snes)) {
         uint8_t *ram = snes->ram;
         uint16_t flags = rd16(ram, 0x0EB8);
         uint16_t atk   = rd16(ram, 0x0B25);

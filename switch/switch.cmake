@@ -6,7 +6,7 @@
 
 set(SOE_SWITCH_APP_TITLE "Secret of Evermore Recompiled" CACHE STRING "NRO title")
 set(SOE_SWITCH_APP_AUTHOR "Thorhax" CACHE STRING "NRO author" FORCE)
-set(SOE_SWITCH_APP_VERSION "1.1.1" CACHE STRING "NRO version" FORCE)
+set(SOE_SWITCH_APP_VERSION "1.1.2" CACHE STRING "NRO version" FORCE)
 option(SOE_SWITCH_LAUNCHER "Include the Dear ImGui launcher (Mods, Controls, Settings)" ON)
 set(SOE_SWITCH_ICON "${CMAKE_CURRENT_LIST_DIR}/icon.jpg" CACHE FILEPATH "NRO icon (256x256 JPEG)")
 
