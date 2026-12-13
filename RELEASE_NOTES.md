@@ -4,6 +4,21 @@
 >
 > If you're enjoying *Secret of Evermore* in true 16:9 at 60 FPS on Nintendo Switch and want to support ongoing ports and updates, every coffee helps!
 
+## v1.1.1 (2026-12-13)
+
+**Mode 7 16:9 Widescreen Flight, Soft Horizon, Mode 7 HDMA Fix & Expanded Cheats** update for **Nintendo Switch** and **Desktop**.
+
+### Highlights in `v1.1.1`
+- **Full `16:9` Widescreen Mode 7 Flying (`384×224`)**:
+  - Windwalker top-down world-map flight and 3D horizon flying now render edge-to-edge in true `16:9` widescreen instead of dropping back to `4:3`.
+  - Extends the 4 curved horizon cloud/fog sprite rows smoothly across both `64px` side margins with live edge-slope tracking and an automatic sky-blue banking cap above Row 0 when rolling left or right.
+- **Mode 7 Soft Horizon (Quick Menu → Display Options)**:
+  - New optional toggle (enabled by default, works in both `16:9` and `4:3`) that gently attenuates the harsh additive white glare on the SNES Mode 7 horizon fog sprites while preserving yellow fire-pit landing markers and leaving guest CGRAM untouched.
+- **Mode 7 3D Horizon Split-Write Fix**:
+  - Fixed a PPU raster replay bug where write-twice register pairs (`$210D–$2114`, `$211B–$2120`) straddling the `H=340→0` scanline boundary could have their latch overwritten by HDMA mid-pair — eliminating radial terrain stretching during banked Mode 7 turns.
+- **Expanded Cheats Menu (11 Live Toggles)**:
+  - Added **No Ingredient Usage** (free alchemy casts that never decrease ingredient counts), **All Armor** (all 36 Boy vests, helms, and gauntlets), and **All Dog Collars** (all 4 collars), and split **Learn All Alchemy Spells** (all 35 formulas) and **All Weapons** (all 14 weapons) into independent toggles alongside **99 Alchemy Ingredients**, **Fast Alchemy Leveling**, **Infinite Stamina**, **Full Health**, **Infinite Currency**, and **Quick Level Up**.
+
 ## v1.1.0 (2026-12-08)
 
 Major **True 16:9 Widescreen, 2-Player Co-op, Instant Quick-Cast Alchemy, Handheld UX, Audio/DSP, and Switch-Native Polish** release for **Nintendo Switch** and **Desktop**.

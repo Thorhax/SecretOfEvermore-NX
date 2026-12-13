@@ -11,9 +11,9 @@ A native desktop and Nintendo Switch recompilation of **Secret of Evermore** (US
 > this project, in the repository, or in any release package. The recompiled C is generated locally
 > from your own legally dumped ROM and is never committed.
 
-## Status (`v1.1.0`)
+## Status (`v1.1.1`)
 
-**Hardware-verified desktop & Nintendo Switch port** — locked `60.0 fps` on **stock un-overclocked `1020 MHz` Nintendo Switch clocks**, native `1920×1080` docked / `1280×720` handheld dynamic switching with independent display profiles, full `16:9` widescreen with boss-arena BG1 protection and full-margin sprite extension, **2-Player Co-op (Player 2 controls the Dog)**, Auto-Sprint, Faster Weapon Charge, Quick-Cast Alchemy shortcuts, Compact Alchemy & Sniff-Spot HUD Widget, HD Rumble, touchscreen Quick Menu UI with large handheld-readable text, Auto-Save Slot on Exit + Slot Management, Audio & DSP controls, HOME/Sleep SRAM safety, and bit-exact AOT vs. Pure LLE verification.
+**Hardware-verified desktop & Nintendo Switch port** — locked `60.0 fps` on **stock un-overclocked `1020 MHz` Nintendo Switch clocks**, native `1920×1080` docked / `1280×720` handheld dynamic switching with independent display profiles, full `16:9` widescreen across scrolling Mode 1 maps and **Mode 7 Windwalker flying** (with optional **Mode 7 Soft Horizon**), boss-arena BG1 protection and full-margin sprite extension, **2-Player Co-op (Player 2 controls the Dog)**, Auto-Sprint, Faster Weapon Charge, Quick-Cast Alchemy shortcuts, Compact Alchemy & Sniff-Spot HUD Widget, HD Rumble, touchscreen Quick Menu UI with large handheld-readable text, Auto-Save Slot on Exit + Slot Management, Audio & DSP controls, 11 live cheats, HOME/Sleep SRAM safety, and bit-exact AOT vs. Pure LLE verification.
 
 ### Features
 - **Gameplay & Secret of Evermore Quality of Life (`src/soe_qol.{h,c}`)**:
@@ -27,7 +27,8 @@ A native desktop and Nintendo Switch recompilation of **Secret of Evermore** (US
   - O(1) 64-bit bloom-masked pre-opcode hook dispatch in `interp_bridge.c`, O(1) 256-entry HiROM bank pointer table, O(1) epoch-based interpreter ring invalidation, batched APU synchronization, 2 KB bitplane expand LUT + pre-multiplied `cgramRgb[256]`, tiled 8-pixel Mode 1 & Mode 4 PPU fast paths, and `-O3 -flto` on Switch hot paths.
 - **16:9 Widescreen (`384×224`) + Boss Arena / Mode 7 Audit + Full-Margin Sprites**:
   - Expands scrolling Mode 1 gameplay maps to `16:9` with off-screen BG1/BG2 tile pre-streaming (`$7F:0000`) clamped to each room's authored bounds (`$7E:08F2`/`$7E:08F6`).
-  - **Boss Arena & Mode 7 Hardening**: Per-layer scroll-lock verification protects giant BG1 boss VRAM tilemaps (Thraxx, Megataur, Mungola, Aquagoth, Vigor, Carltron's Robot), plus clean centering guards for Mode 4, Mode 7, fade-to-black (`inidisp`), mosaic warps, and HDMA circle-wipe / torchlight spotlight windows.
+  - **Mode 7 Widescreen Flight & Soft Horizon**: Full edge-to-edge `16:9` (`384×224`) Mode 7 world-map & 3D horizon flying with live curved horizon fog extension across side margins, banking sky-cap, atomic cross-scanline HDMA write-twice register replay, and an optional **Mode 7 Soft Horizon** toggle in Display Options to tame the bright additive SNES horizon glare without affecting fire-pit markers.
+  - **Boss Arena & Window Hardening**: Per-layer scroll-lock verification protects giant BG1 boss VRAM tilemaps (Thraxx, Megataur, Mungola, Aquagoth, Vigor, Carltron's Robot), plus clean centering guards for Mode 4, fade-to-black (`inidisp`), mosaic warps, and HDMA circle-wipe / torchlight spotlight windows.
   - Non-invasive `$80:9040` pre/post OAM hooks extend Boy, Dog, enemies, NPCs, spells, and projectiles across the full `[-64..+319]` 16:9 span without 4:3 edge pop-out.
   - Corner-anchored Boy/Dog HUD portraits & gauges that automatically re-center for dialog boxes, ring menus, Mode 4 menus, and Mode 7 screens.
 - **Full Mode 4 PPU Support**: Optimized tiled Mode 4 renderer so File Select, Naming, Alchemy Setup, and in-game Stats screens render cleanly at full speed with widescreen enabled.
@@ -39,15 +40,19 @@ A native desktop and Nintendo Switch recompilation of **Secret of Evermore** (US
   - **Built-In Launcher & UX**: Custom Thraxx `256×256` NRO icon, custom launcher boxart, SD card ROM browser, single-`A` instant `PLAY`/`RESUME`, enlarged audio cushion, and full Joy-Con / Pro Controller support (auto-assigns P1 & P2 controllers).
 - **In-Game Quick Menu Overlay (Switch + Desktop Parity)**: Native-resolution Dear ImGui overlay (`SDL_Renderer` on Switch SDL2 & desktop SDL3; OpenGL 3.3 on desktop) with zero per-frame overhead when closed:
   - **Save States (`Auto (Exit)` Slot 0 + Slots 1–10)** with live screenshot preview thumbnails, timestamps, **Delete Slot** with two-step confirmation, **Auto-Save on Exit** toggle, and **Rewind Filmstrip**
-  - **Display Options** (with live `[Handheld Profile]` / `[Docked Profile]` indicator on Switch): 16:9 Widescreen, Tile Pre-Streaming, Corner-Anchored HUD, Aspect Ratio (`4:3` / `8:7` / `1:1` / `Stretch`), **Integer Scaling**, **Scanlines** (`Off` / `Light` / `Medium` / `Strong`), Image Filtering (`Sharp` / `Smooth`), **Show FPS**, **Menu Text Size** (`Large` / `Normal`), and **Alchemy & Sniff HUD Widget**
+  - **Display Options** (with live `[Handheld Profile]` / `[Docked Profile]` indicator on Switch): 16:9 Widescreen, Tile Pre-Streaming, Corner-Anchored HUD, **Mode 7 Soft Horizon**, Aspect Ratio (`4:3` / `8:7` / `1:1` / `Stretch`), **Integer Scaling**, **Scanlines** (`Off` / `Light` / `Medium` / `Strong`), Image Filtering (`Sharp` / `Smooth`), **Show FPS**, **Menu Text Size** (`Large` / `Normal`), and **Alchemy & Sniff HUD Widget**
   - **Audio & DSP**: **Master Volume** (`0–100%`), **DSP Interpolation** (`SNES Gaussian` / `Linear` / `Cubic`), and **Stereo Width** (`Mono` / `Narrow` / `Normal` / `Wide`)
   - **Gameplay & Controls**: **2-Player Co-op (`P2 = Dog`)**, **HD Rumble**, **Auto-Sprint**, **Faster Weapon Charge**, **Quick-Cast 1 (`L+X`) & Quick-Cast 2 (`L+Y`)**, **Fast-Forward** toggle & hold (`ZR` / `Tab`, `2x` / `3x` / `Max`), and **Boy/Dog Swap Shortcut** (`ZL` / `L3` / `R3`)
-  - **Cheats & Enhancements** (all off by default, live WRAM toggles):
+  - **Cheats & Enhancements** (11 live WRAM toggles, all off by default):
     - **Infinite Stamina (Attack & Sprint)** (Boy & Dog gauges stay at 100%)
     - **Full Health (God Mode)** (continuously refills Boy & Dog HP to current max)
     - **Fast Alchemy Leveling** (levels equipped formulas rapidly on cast)
+    - **Learn All Alchemy Spells** (unlocks all 35 Alchemy formulas)
     - **99 Alchemy Ingredients** (maintains 99 of all 22 ingredients)
-    - **All Weapons & Spells** (unlocks all 14 weapons and all 35 Alchemy formulas)
+    - **No Ingredient Usage** (casting alchemy does not decrease ingredient counts)
+    - **All Weapons** (unlocks all 14 weapons)
+    - **All Armor** (unlocks all 36 Boy armors: vests, helms, gauntlets)
+    - **All Dog Collars** (unlocks all 4 Dog collars)
     - **Infinite Currency** (999,999 Talons, Jewels, Gold Coins, and Credits)
     - **Quick Level Up** (keeps Boy & Dog 1 XP below next level)
   - **Reset Game** and **Return to Launcher** (automatically saves `Auto (Exit)` Slot 0 when enabled)
