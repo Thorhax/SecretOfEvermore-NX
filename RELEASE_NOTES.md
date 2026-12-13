@@ -11,9 +11,12 @@
 ### Highlights in `v1.1.2`
 - **Fast Weapon Charge & Stamina (Quick Menu → Cheats)**:
   - **Fast Stamina Replenishment**: Rapidly refills Boy (`$7E:4EB7`) and Dog (`$7E:4F65`) stamina from `0% → 100%` in ~`0.18s` while respecting sprinting/action-lock flags and letting the game cross `0x0400` naturally for the authentic 100%-ready chime/flash.
-  - **Fast Weapon Power Charging**: Holding Attack behaves identically to normal—smoothly sweeping through Level 2 and Level 3 charge tiers so you can still release at any tier—just ~`9×` faster (~`0.21s` per tier) for both Boy and Dog.
+  - **Fast Weapon Power Charging**: Holding Attack behaves identically to normal—smoothly sweeping through Level 2 and Level 3 charge tiers with zero mid-swing gauge jump so you can still release at any tier—just ~`9×` faster (~`0.21s` per tier) for both Boy and Dog.
 - **Fast Weapon Skill Up (1 Hit) (Quick Menu → Cheats)**:
   - Keeps XP at `0xFE` for all 12 levelable Boy weapons (`$7E:0ADD..$7E:0AF5`) and Dog's Attack Skill (`$7E:0B07`) below Level 3 (`0x0300`), so every enemy hit triggers the authentic `"<Weapon> / Dog attack is now level N!"` banner and updates max charge caps (`$0A52` / `$0A9C`).
+- **Save State & Charge Polish**:
+  - Reset widescreen OAM shift/hint state immediately on save state load (`GameOnStateLoaded`), preventing any 1-frame stale OAM carry-over when hopping between maps/modes.
+  - Guarded both `Fast Weapon Charge & Stamina` and QoL `Faster Weapon Charge` against active swing/lunge lock flags (`entity + 0x16 & $0018`) for rock-steady HUD gauge behavior.
 
 ## v1.1.1 (2026-12-13)
 

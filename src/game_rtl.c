@@ -82,6 +82,7 @@ static void GameOnStateLoaded(uint32 version)
     (void)version;
     RtlApplyExecutionState();
     GameInitialize();
+    SoeWidescreen_ResetOamHooks();
     SoeCheats_OnReset();
     SoeQol_OnReset();
 }

@@ -129,13 +129,11 @@ void SoeCheats_ApplyFrame(Snes *snes) {
         const bool p1_atk_held = (atk != 0 && (joy1 & atk) != 0);
 
         /* Boy ($4E89): HP=$4EB3, +0x12=$4E9B, +0x16=$4E9F, gauge=$4EB7, cap=$0A52 */
-        if (rd_u16(ram, 0x4EB3) > 0) {
+        if (rd_u16(ram, 0x4EB3) > 0 && (rd_u16(ram, 0x4E9F) & 0x0018u) == 0u) {
             uint16_t cur = rd_u16(ram, 0x4EB7);
             if (cur < 0x0400u) {
-                if ((rd_u16(ram, 0x4E9F) & 0x0018u) == 0u) {
-                    uint32_t next = (uint32_t)cur + 0x0048u;
-                    wr_u16(ram, 0x4EB7, next > 0x03FFu ? 0x03FFu : (uint16_t)next);
-                }
+                uint32_t next = (uint32_t)cur + 0x0048u;
+                wr_u16(ram, 0x4EB7, next > 0x03FFu ? 0x03FFu : (uint16_t)next);
             } else if ((rd_u16(ram, 0x4E9B) & 0x0800u) != 0u &&
                        (active != 0x4E89u || p1_atk_held)) {
                 uint16_t cap = rd_u16(ram, 0x0A52);
@@ -147,13 +145,11 @@ void SoeCheats_ApplyFrame(Snes *snes) {
         }
 
         /* Dog ($4F37): HP=$4F61, +0x12=$4F49, +0x16=$4F4D, gauge=$4F65, cap=$0A9C */
-        if (rd_u16(ram, 0x4F61) > 0) {
+        if (rd_u16(ram, 0x4F61) > 0 && (rd_u16(ram, 0x4F4D) & 0x0018u) == 0u) {
             uint16_t cur = rd_u16(ram, 0x4F65);
             if (cur < 0x0400u) {
-                if ((rd_u16(ram, 0x4F4D) & 0x0018u) == 0u) {
-                    uint32_t next = (uint32_t)cur + 0x0048u;
-                    wr_u16(ram, 0x4F65, next > 0x03FFu ? 0x03FFu : (uint16_t)next);
-                }
+                uint32_t next = (uint32_t)cur + 0x0048u;
+                wr_u16(ram, 0x4F65, next > 0x03FFu ? 0x03FFu : (uint16_t)next);
             } else if ((rd_u16(ram, 0x4F49) & 0x0800u) != 0u &&
                        (active != 0x4F37u || p1_atk_held)) {
                 uint16_t cap = rd_u16(ram, 0x0A9C);

@@ -714,7 +714,7 @@ void SoeQol_BeforeFrame(Snes *snes) {
         uint16_t joy1  = rd16(ram, 0x0EC6);
         if ((flags & 0x0800u) && (joy1 & atk)) {
             uint16_t active = rd16(ram, 0x0F42);
-            if (active == 0x4E89u) {
+            if (active == 0x4E89u && (rd16(ram, 0x4E9F) & 0x0018u) == 0u) {
                 uint16_t cur = rd16(ram, 0x4EB7);
                 uint16_t cap = rd16(ram, 0x0A52);
                 if (cur >= 0x0400u && cap > 0x0400u && cap <= 0x1000u && cur < cap) {
@@ -727,7 +727,7 @@ void SoeQol_BeforeFrame(Snes *snes) {
                         wr16(ram, 0x4EB7, next > cap ? cap : (uint16_t)next);
                     }
                 }
-            } else if (active == 0x4F37u) {
+            } else if (active == 0x4F37u && (rd16(ram, 0x4F4D) & 0x0018u) == 0u) {
                 uint16_t cur = rd16(ram, 0x4F65);
                 uint16_t cap = rd16(ram, 0x0A9C);
                 if (cur >= 0x0400u && cap > 0x0400u && cap <= 0x1000u && cur < cap) {
